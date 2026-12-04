@@ -31,7 +31,11 @@ from .const import (
 )
 from .cover_state import CoverStateData
 from .response.response_status import ResponseStatus
-from .transmitter.transmitter import EleroTransmitter, TransmitterConnectionError
+from .transmitter.transmitter import (
+    EleroTransmitter,
+    TransmitterConnectionError,
+    TransmitterResponseTimeoutError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _ResultT = TypeVar("_ResultT")
@@ -52,6 +56,7 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         self.transmitter: EleroTransmitter | None = None
         self._lifecycle_lock = asyncio.Lock()
         self._fast_channels: set[int] = set()
+        self._unavailable_channels: set[int] = set()
         self._data_cache: dict[str, CoverStateData] = {}
         self._last_full_update: float | None = None
 
@@ -148,6 +153,28 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
             raise TransmitterConnectionError("Elero transmitter is not connected")
         return transmitter
 
+    def is_channel_available(self, channel: int) -> bool:
+        """Return whether the channel responded to its latest request."""
+        return channel not in self._unavailable_channels
+
+    def _mark_channel_unavailable(self, channel: int, reason: object) -> None:
+        """Mark one radio channel unavailable without failing the transport."""
+        if channel not in self._unavailable_channels:
+            _LOGGER.warning(
+                "Elero channel %s did not respond; keeping the serial connection "
+                "open and continuing with other channels: %s",
+                channel,
+                reason,
+            )
+        self._unavailable_channels.add(channel)
+        self._fast_channels.discard(channel)
+
+    def _mark_channel_available(self, channel: int) -> None:
+        """Mark a previously unavailable channel as recovered."""
+        if channel in self._unavailable_channels:
+            _LOGGER.info("Elero channel %s communication recovered", channel)
+            self._unavailable_channels.discard(channel)
+
     async def _run_with_reconnect(
         self,
         operation: Callable[[EleroTransmitter], Awaitable[_ResultT]],
@@ -166,11 +193,14 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
 
     async def async_send_command(self, channel: int, command_type: CommandType) -> None:
         """Send an entity command through the current transmitter."""
-        await self._run_with_reconnect(
-            lambda transmitter: transmitter.async_change_request_command(
-                channel, command_type
+        try:
+            await self._run_with_reconnect(
+                lambda transmitter: transmitter.async_change_request_command(
+                    channel, command_type
+                )
             )
-        )
+        except TransmitterResponseTimeoutError as err:
+            self._mark_channel_unavailable(channel, err)
 
     async def _async_update_data(self) -> dict[str, CoverStateData]:
         """Fetch current channel data, reconnecting once on transport failure."""
@@ -190,6 +220,7 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         """
         serial_number = transmitter.get_serial_number()
         learned_channels = transmitter.get_learned_channels()
+        self._unavailable_channels.intersection_update(learned_channels)
         now = time.monotonic()
         fetch_all = (
             self._last_full_update is None
@@ -211,12 +242,20 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         updates: dict[str, CoverStateData] = {}
         statuses: dict[int, ResponseStatus] = {}
         for channel in channels:
-            result = await transmitter.async_info(channel)
+            try:
+                result = await transmitter.async_info(channel)
+            except TransmitterResponseTimeoutError as err:
+                self._mark_channel_unavailable(channel, err)
+                continue
+
             status = result.get(channel)
             if status is None:
-                raise TransmitterConnectionError(
-                    f"No valid status returned for channel {channel}"
+                self._mark_channel_unavailable(
+                    channel, f"no valid status returned for channel {channel}"
                 )
+                continue
+
+            self._mark_channel_available(channel)
             statuses[channel] = status
             updates[f"{serial_number}_{channel}"] = CoverStateData.get_for(status)
 

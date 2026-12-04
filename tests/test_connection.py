@@ -11,6 +11,7 @@ from custom_components.elero.command.command_util import CommandUtil
 from custom_components.elero.connection.connection import (
     Connection,
     EleroConnectionError,
+    EleroResponseTimeoutError,
 )
 from custom_components.elero.response.response_status import ResponseStatus
 
@@ -24,6 +25,27 @@ def _frame(*values: int) -> bytes:
 class FakeConnection(Connection):
     async def open_connection(self) -> None:
         """The framing tests inject a reader directly."""
+
+
+class FakeWriter:
+    def __init__(self) -> None:
+        self.closed = False
+        self.payloads: list[bytes] = []
+
+    def is_closing(self) -> bool:
+        return self.closed
+
+    def write(self, payload: bytes) -> None:
+        self.payloads.append(payload)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def wait_closed(self) -> None:
+        return None
 
 
 def test_extract_frame_waits_for_partial_data() -> None:
@@ -116,3 +138,47 @@ async def test_read_frame_reports_eof() -> None:
 
     with pytest.raises(EleroConnectionError, match="closed unexpectedly"):
         await connection._read_frame()
+
+
+async def test_response_timeout_keeps_transport_open() -> None:
+    connection = FakeConnection("test")
+    reader = asyncio.StreamReader()
+    writer = FakeWriter()
+    connection._reader = reader
+    connection._writer = writer
+    packet = CommandUtil.create_packet(CommandType.INFO, 6)
+
+    with pytest.raises(EleroResponseTimeoutError, match=r"after 0\.01s"):
+        await connection.send_packet(packet, timeout=0.01)
+
+    assert connection.is_open()
+    assert not writer.closed
+    assert writer.payloads == [packet.get_bytes()]
+
+    next_packet = CommandUtil.create_packet(CommandType.INFO, 7)
+    next_request = asyncio.create_task(connection.send_packet(next_packet, timeout=0.1))
+    await asyncio.sleep(0)
+    delayed_channel_6 = _frame(
+        0xAA,
+        0x05,
+        ResponseStatus.EASY_ACK.value,
+        0x00,
+        0x20,
+        ResponseStatus.BOTTOM.value,
+    )
+    channel_7_response = _frame(
+        0xAA,
+        0x05,
+        ResponseStatus.EASY_ACK.value,
+        0x00,
+        0x40,
+        ResponseStatus.TOP.value,
+    )
+    reader.feed_data(delayed_channel_6 + channel_7_response)
+
+    response = await next_request
+    assert response.get_channel_ids() == [7]
+    assert response.get_status() is ResponseStatus.TOP
+    assert connection.is_open()
+    assert writer.payloads == [packet.get_bytes(), next_packet.get_bytes()]
+    await connection.close()

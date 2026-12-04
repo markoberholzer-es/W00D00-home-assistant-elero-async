@@ -20,6 +20,10 @@ class EleroConnectionError(Exception):
     """Raised when an Elero transport operation fails."""
 
 
+class EleroResponseTimeoutError(Exception):
+    """Raised when the transport stays open but a radio response is missing."""
+
+
 class Connection(ABC):
     """Base class for serialized request/response transports."""
 
@@ -75,8 +79,9 @@ class Connection(ABC):
     ) -> Response:
         """Send one packet and return its matching response.
 
-        Transport errors and timeouts are raised so callers can mark coordinator
-        updates as failed and reconnect instead of presenting stale data.
+        Transport failures close the connection. A missing radio response raises
+        :class:`EleroResponseTimeoutError` while keeping the transport open so
+        callers can isolate the affected channel.
         """
         effective_timeout = timeout or packet.get_response_timeout()
         if effective_timeout <= 0:
@@ -87,12 +92,9 @@ class Connection(ABC):
                 raise EleroConnectionError(
                     f"Connection to {self._port_name} is not open"
                 )
+
             try:
                 await self._send(packet, effective_timeout)
-                response = await asyncio.wait_for(
-                    self._read_matching_response(packet),
-                    timeout=effective_timeout,
-                )
             except asyncio.CancelledError:
                 raise
             except EleroConnectionError:
@@ -101,7 +103,28 @@ class Connection(ABC):
             except (ConnectionError, OSError, TimeoutError) as err:
                 await self.close()
                 raise EleroConnectionError(
-                    f"Communication with {self._port_name} failed"
+                    f"Writing to {self._port_name} failed"
+                ) from err
+
+            try:
+                response = await asyncio.wait_for(
+                    self._read_matching_response(packet),
+                    timeout=effective_timeout,
+                )
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError as err:
+                raise EleroResponseTimeoutError(
+                    f"No Elero response for packet {packet} after "
+                    f"{effective_timeout:g}s"
+                ) from err
+            except EleroConnectionError:
+                await self.close()
+                raise
+            except (ConnectionError, OSError) as err:
+                await self.close()
+                raise EleroConnectionError(
+                    f"Reading from {self._port_name} failed"
                 ) from err
 
             _LOGGER.debug("Stick answered %s for packet %s", response, packet)
