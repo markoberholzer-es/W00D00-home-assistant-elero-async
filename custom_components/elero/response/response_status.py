@@ -24,6 +24,7 @@ class ResponseStatus(Enum):
     """
 
     # Enum representing various response statuses.
+    UNKNOWN = -1
     NO_INFORMATION = 0x00
     TOP = 0x01
     BOTTOM = 0x02
@@ -45,19 +46,10 @@ class ResponseStatus(Enum):
     EASY_CONFIRM = 0x4B
     EASY_ACK = 0x4D
 
-    @staticmethod
-    def get_for(status_byte: int) -> "ResponseStatus | None":
-        """Return the enum member matching ``status_byte``, or ``None``.
-
-        Args:
-            status_byte: Numeric byte value (0–255) extracted from a response.
-
-        Returns:
-            ResponseStatus | None: The matching enumeration value if found;
-            otherwise ``None``.
-        """
-        # Try to match by value, fallback to None if not found
-        for status in ResponseStatus:
-            if status.value == status_byte:
-                return status
-        return None
+    @classmethod
+    def get_for(cls, status_byte: int) -> "ResponseStatus":
+        """Return the matching status or :attr:`UNKNOWN`."""
+        try:
+            return cls(status_byte)
+        except ValueError:
+            return cls.UNKNOWN

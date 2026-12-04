@@ -1,115 +1,110 @@
-"""Asynchronous ser2net (TCP) connection for Elero devices.
+"""Raw TCP transport for a ser2net endpoint."""
 
-This module implements :class:`Ser2NetConnection`, a :class:`Connection`
-subclass that connects to a remote serial bridge (ser2net/RFC2217). It creates
-and configures a non-blocking TCP socket (e.g., enabling ``TCP_NODELAY`` and
-``SO_KEEPALIVE``), performs the connection using ``loop.sock_connect`` and then
-wraps the socket with ``asyncio.open_connection`` to obtain reader/writer
-streams.
-
-Only docstrings were added; functional behavior is unchanged.
-"""
+from __future__ import annotations
 
 import asyncio
 import logging
 import socket
 from urllib.parse import urlparse
 
-from custom_components.elero.connection.config import Ser2NetConfig
-from custom_components.elero.connection.connection import Connection
+from .config import Ser2NetConfig
+from .connection import Connection
 
 _LOGGER = logging.getLogger(__name__)
+_SUPPORTED_SCHEME = "tcp"
 
 
 class Ser2NetConnection(Connection):
-    """Connection class for Elero devices over Ser2Net (TCP/IP serial bridge)."""
+    """Connection to a raw ser2net TCP listener.
 
-    # Class managing an asynchronous TCP connection via ser2net.
+    Both ``tcp://host:port`` and the legacy ``host:port`` form are accepted.
+    Telnet and RFC2217 URLs are intentionally rejected because this transport
+    does not implement either negotiation protocol.
+    """
 
     def __init__(self, ser2net_config: Ser2NetConfig) -> None:
-        """Create a TCP connection to a ser2net endpoint.
-
-        Args:
-            ser2net_config: Configuration containing the ``address`` in the
-                form ``host:port`` used to build the target URL.
-        """
+        host, port = self.parse_address(ser2net_config.address)
         super().__init__(ser2net_config.address)
         self._address = ser2net_config.address
-        self._url = f"socket://{ser2net_config.address}"
-        self._socket: socket.socket | None = None
-        self._writer = None
-        self._reader = None
+        self._host = host
+        self._port = port
 
     async def open_connection(self) -> None:
-        """Open the ser2net TCP connection and prepare reader/writer streams.
+        """Open the TCP stream."""
+        if self.is_open():
+            return
 
-        Uses a pre-created non-blocking socket to set desired TCP options, then
-        connects via ``loop.sock_connect`` and wraps it with
-        ``asyncio.open_connection``.
-        """
-        if not self.is_open():
-            _LOGGER.debug("Opening Ser2Net connection to %s", self._url)
-            try:
-                parsed = urlparse(self._url)
-                host = parsed.hostname
-                port = parsed.port
-                # Precreate socket to apply options, then explicitly connect it
-                self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                self._socket.setblocking(False)
+        _LOGGER.debug("Opening Ser2Net connection to %s:%s", self._host, self._port)
+        try:
+            reader, writer = await asyncio.open_connection(self._host, self._port)
+            self._reader = reader
+            self._writer = writer
+            transport_socket = writer.get_extra_info("socket")
+            if transport_socket is not None:
                 try:
-                    # Flush small telegrams immediately
-                    self._socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                except Exception:
-                    pass
-                try:
-                    # Keepalives to detect half-open sessions
-                    self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-                except Exception:
-                    pass
-                loop = asyncio.get_running_loop()
-                await loop.sock_connect(
-                    self._socket, (host, port)
-                )  # <-- crucial: actually connect
-                reader, writer = await asyncio.open_connection(sock=self._socket)
-                self._reader = reader
-                self._writer = writer
-                _LOGGER.debug("Ser2Net connection to %s:%s opened.", host, port)
-            except (Exception) as ex:
-                _LOGGER.debug(
-                    "Failed to open Ser2Net connection to %s: %s", self._url, ex
-                )
-                await self.close()
-                raise Ser2NetConnectionError(
-                    f"Failed to open Ser2Net connection to {self._url}"
-                ) from ex
-
-    async def close(self) -> None:
-        """Close the connections and release underlying resources.
-        """
-        await super().close()
-        _LOGGER.debug("Closing Ser2Net socket connection to %s...", self._url)
-        if self._socket:
-            self._socket.close()
-            self._socket = None
+                    transport_socket.setsockopt(
+                        socket.IPPROTO_TCP, socket.TCP_NODELAY, 1
+                    )
+                    transport_socket.setsockopt(
+                        socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1
+                    )
+                except OSError:
+                    _LOGGER.debug(
+                        "Could not configure TCP socket options for %s:%s",
+                        self._host,
+                        self._port,
+                        exc_info=True,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except (OSError, ValueError) as err:
+            await self.close()
+            raise Ser2NetConnectionError(
+                f"Failed to connect to {self.canonical_address(self._address)}"
+            ) from err
 
     @staticmethod
-    def is_valid_url(url: str) -> bool:
-        """Return ``True`` if ``url`` is a valid ser2net-style address.
+    def parse_address(address: str) -> tuple[str, int]:
+        """Parse a raw TCP endpoint and return ``(host, port)``."""
+        value = address.strip()
+        candidate = value if "://" in value else f"{_SUPPORTED_SCHEME}://{value}"
+        parsed = urlparse(candidate)
 
-        A valid URL uses one of the schemes ``tcp``, ``telnet``, or ``rfc2217``,
-        and has both a hostname and a port.
-        """
-        parsed = urlparse(url)
+        try:
+            port = parsed.port
+        except ValueError as err:
+            raise ValueError("Invalid TCP port") from err
+
         if (
-            parsed.scheme in ("tcp", "telnet", "rfc2217")
-            and parsed.hostname
-            and parsed.port
+            parsed.scheme.lower() != _SUPPORTED_SCHEME
+            or not parsed.hostname
+            or port is None
+            or not 1 <= port <= 65535
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.path not in ("", "/")
         ):
-            return True
-        return False
+            raise ValueError("Ser2Net address must use tcp://host:port or host:port")
+        return parsed.hostname, port
+
+    @classmethod
+    def canonical_address(cls, address: str) -> str:
+        """Return the canonical ``tcp://host:port`` representation."""
+        host, port = cls.parse_address(address)
+        rendered_host = f"[{host}]" if ":" in host else host
+        return f"{_SUPPORTED_SCHEME}://{rendered_host}:{port}"
+
+    @classmethod
+    def is_valid_url(cls, address: str) -> bool:
+        """Return whether ``address`` identifies a supported TCP endpoint."""
+        try:
+            cls.parse_address(address)
+        except (AttributeError, ValueError):
+            return False
+        return True
 
 
 class Ser2NetConnectionError(Exception):
-    """Exception raised for ser2net connection errors."""
-
-    pass
+    """Raised when a ser2net TCP connection cannot be opened."""

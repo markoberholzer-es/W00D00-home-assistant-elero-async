@@ -1,166 +1,105 @@
-"""Command queue utilities for Elero integrations.
+"""Cancellation-safe asynchronous priority queue for Elero commands."""
 
-This module provides :class:`CommandQueue`, a small asynchronous priority queue
-that coordinates the execution of Elero ``Command`` objects. It ensures that
-commands are processed in priority order (via a heap) and deduplicates
-``CommandType.INFO`` commands per channel so that only the most recent INFO
-request for a given channel remains in the queue.
-
-Typical usage example::
-
-    queue = CommandQueue()
-
-    async def process(cmd: Command):
-        # Do something with the command (I/O, protocol call, etc.)
-        return await some_async_handler(cmd)
-
-    queue.start(process)
-    queue.add_command(Command(...))
-    ...
-    await queue.close()
-
-The queue runs a background task that continuously processes commands until
-``close()`` is called. On shutdown, any pending commands receive an
-``asyncio.CancelledError`` through their stored future (if present).
-"""
+from __future__ import annotations
 
 import asyncio
 import heapq
-import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
-from custom_components.elero.command.command import Command
-from custom_components.elero.command.command_type import CommandType
+from .command import Command
 
-_LOGGER = logging.getLogger(__name__)
+ProcessCommand = Callable[[Command], Awaitable[Any]]
 
 
 class CommandQueue:
-    """Asynchronous priority queue for Elero :class:`Command` objects.
+    """Process commands sequentially in priority order."""
 
-    The queue maintains a min-heap of :class:`Command` instances and processes
-    them in priority order. For INFO telemetry requests, it ensures that at most
-    one pending ``CommandType.INFO`` exists **per channel** at any time; when a
-    new INFO command for the same set of channel IDs is enqueued, any older
-    INFO command targeting the same channels is removed before the new one is
-    pushed.
-
-    Attributes:
-        _queue (list[Command]): In-memory heap of pending commands.
-        _queue_event (asyncio.Event): Notifies the processor that the heap has
-            work available.
-        _processing_task (asyncio.Task | None): Background task running the
-            command-processing loop started by :meth:`start`.
-    """
-
-    def __init__(self):
-        """Initialize an empty queue and supporting synchronization primitives."""
+    def __init__(self) -> None:
         self._queue: list[Command] = []
         self._queue_event = asyncio.Event()
-        self._processing_task = None
+        self._processing_task: asyncio.Task[None] | None = None
+        self._active_command: Command | None = None
+        self._closed = False
 
-    def start(self, process_func):
-        """Start the background processing loop.
-
-        The loop invokes ``process_func`` for each dequeued command. This
-        method is idempotent—calling it multiple times will only create the
-        processing task the first time.
-
-        Args:
-            process_func: An **async** callable with the signature
-                ``await process_func(command: Command) -> Any`` that performs
-                the actual command handling and returns an optional result.
-        """
-        if not self._processing_task:
+    def start(self, process_func: ProcessCommand) -> None:
+        """Start the queue processor exactly once."""
+        if self._closed:
+            raise RuntimeError("Cannot restart a closed command queue")
+        if self._processing_task is None or self._processing_task.done():
             self._processing_task = asyncio.create_task(
-                self._process_commands(process_func)
+                self._process_commands(process_func),
+                name="elero-command-queue",
             )
 
     def add_command(self, command: Command) -> None:
-        """Add a :class:`Command` to the queue.
-
-        If ``command`` is of type ``CommandType.INFO``, the queue first removes
-        any existing pending INFO command for the **same channel IDs**, keeping
-        only the newest request for that channel set. All other commands are
-        simply pushed onto the heap to be processed by priority.
-
-        Args:
-            command: The command instance to enqueue.
-        """
-        # Deduplicate INFO commands for the same channel
-        if command.get_command_type() == CommandType.INFO:
-            # Remove any existing INFO command for the same channel
-            self._queue = [
-                c
-                for c in self._queue
-                if not (
-                    c.get_command_type() == CommandType.INFO
-                    and c.get_channel_ids() == command.get_channel_ids()
-                )
-            ]
-            heapq.heapify(self._queue)
-
+        """Add a command without dropping another caller's future."""
+        if self._closed:
+            raise RuntimeError("Command queue is closed")
         heapq.heappush(self._queue, command)
         self._queue_event.set()
 
-    async def _process_commands(self, process_func):
-        """Continuously process commands from the queue.
+    async def _process_commands(self, process_func: ProcessCommand) -> None:
+        """Run commands and settle every command future exactly once."""
+        try:
+            while True:
+                await self._queue_event.wait()
+                if not self._queue:
+                    self._queue_event.clear()
+                    continue
 
-        This internal coroutine waits for the queue event, pops the next command
-        by priority, and awaits ``process_func(command)``. If the command holds
-        a future (e.g., created by the caller), the result or any exception is
-        forwarded to that future unless it is already done.
+                command = heapq.heappop(self._queue)
+                if not self._queue:
+                    self._queue_event.clear()
+                self._active_command = command
+                future = command.get_future()
 
-        Args:
-            process_func: An async callable invoked for each dequeued command.
-
-        Notes:
-            * The queue event is cleared whenever the heap becomes empty.
-            * Exceptions raised by ``process_func`` are captured and set on the
-              command's future (if present), allowing callers to observe the
-              failure.
-        """
-        while True:
-            await self._queue_event.wait()
-            if not self._queue:
-                self._queue_event.clear()
-                continue
-
-            command = heapq.heappop(self._queue)
-            if not self._queue:
-                self._queue_event.clear()
-
-            try:
-                result = await process_func(command)
-                if command.get_future() and not command.get_future().done():
-                    command.get_future().set_result(result)
-            except Exception as exc:  # noqa: BLE001 - propagate to command future
-                if command.get_future() and not command.get_future().done():
-                    command.get_future().set_exception(exc)
+                try:
+                    result = await process_func(command)
+                except asyncio.CancelledError:
+                    if not future.done():
+                        future.set_exception(
+                            CommandQueueClosedError("Command queue closed")
+                        )
+                    raise
+                except Exception as err:  # Forward protocol errors to the caller.
+                    if not future.done():
+                        future.set_exception(err)
+                else:
+                    if not future.done():
+                        future.set_result(result)
+                finally:
+                    self._active_command = None
+        finally:
+            active = self._active_command
+            if active is not None and not active.get_future().done():
+                active.get_future().set_exception(
+                    CommandQueueClosedError("Command queue closed")
+                )
+            self._active_command = None
 
     async def close(self) -> None:
-        """Shut down the queue and cancel background processing.
+        """Cancel processing and all queued command futures."""
+        if self._closed:
+            return
+        self._closed = True
 
-        Cancels the processing task (if running) and resolves/clears any
-        remaining queued commands. For each pending command that carries a
-        future, the future is completed with ``asyncio.CancelledError`` so that
-        callers are promptly informed of the shutdown.
-
-        This method is safe to call multiple times.
-        """
-        if self._processing_task:
-            self._processing_task.cancel()
+        task = self._processing_task
+        self._processing_task = None
+        if task is not None:
+            task.cancel()
             try:
-                await self._processing_task
+                await task
             except asyncio.CancelledError:
                 pass
 
-        if self._queue:
-            _LOGGER.warning(
-                "Flushing %d commands from queue: %s", len(self._queue), self._queue
-            )
-            for cmd in self._queue:
-                if cmd.get_future() and not cmd.get_future().done():
-                    cmd.get_future().set_exception(
-                        asyncio.CancelledError("Command queue closed")
-                    )
-            self._queue.clear()
+        for command in self._queue:
+            future = command.get_future()
+            if not future.done():
+                future.set_exception(CommandQueueClosedError("Command queue closed"))
+        self._queue.clear()
+        self._queue_event.clear()
+
+
+class CommandQueueClosedError(Exception):
+    """Raised for commands interrupted by queue shutdown."""

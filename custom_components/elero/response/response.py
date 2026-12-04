@@ -73,8 +73,8 @@ class ResponseUtil:
         """Create a response that carries channel IDs but no explicit status.
 
         Args:
-            upper_channel_byte: High byte (channels 9–16) of the bitmap.
-            lower_channel_byte: Low byte (channels 1–8) of the bitmap.
+            upper_channel_byte: High byte (channels 9-16) of the bitmap.
+            lower_channel_byte: Low byte (channels 1-8) of the bitmap.
 
         Returns:
             Response: A response with ``status=None`` and decoded ``channels``.
@@ -93,9 +93,9 @@ class ResponseUtil:
         """Create a response with a specific status and decoded channel IDs.
 
         Args:
-            upper_channel_byte: High byte (channels 9–16) of the bitmap.
-            lower_channel_byte: Low byte (channels 1–8) of the bitmap.
-            response_type: Raw status byte from the ACK frame (0–255).
+            upper_channel_byte: High byte (channels 9-16) of the bitmap.
+            lower_channel_byte: Low byte (channels 1-8) of the bitmap.
+            response_type: Raw status byte from the ACK frame (0-255).
 
         Returns:
             Response: A response with the mapped :class:`ResponseStatus` and
@@ -112,13 +112,13 @@ class ResponseUtil:
     def get_channel_ids(upper_channel_byte: int, lower_channel_byte: int) -> list[int]:
         """Decode 1-based channel IDs from a two-byte bitmap.
 
-        The low byte encodes channels 1–8 (LSB = channel 1), and the high byte
-        encodes channels 9–16 (LSB = channel 9). Bits set to 1 indicate that
+        The low byte encodes channels 1-8 (LSB = channel 1), and the high byte
+        encodes channels 9-16 (LSB = channel 9). Bits set to 1 indicate that
         the channel is present in the response.
 
         Args:
-            upper_channel_byte: High byte containing channels 9–16.
-            lower_channel_byte: Low byte containing channels 1–8.
+            upper_channel_byte: High byte containing channels 9-16.
+            lower_channel_byte: Low byte containing channels 1-8.
 
         Returns:
             list[int]: Channel IDs in ascending order.
@@ -130,9 +130,9 @@ class ResponseUtil:
             if b & 1:
                 result.append(i + 1)
             b >>= 1
-        # Upper byte: channels 9-16
+        # Upper byte: channels 9-15 (the transmitter supports 15 channels)
         b = upper_channel_byte
-        for i in range(8):
+        for i in range(7):
             if b & 1:
                 result.append(i + 9)
             b >>= 1

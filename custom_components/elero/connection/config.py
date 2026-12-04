@@ -1,34 +1,30 @@
-"""Module for connection configurations."""
+"""Connection configuration models."""
 
 from dataclasses import dataclass
-import serial
 
-@dataclass
+import serialx
+
+
+@dataclass(frozen=True, slots=True)
 class Config:
-    """Base Config class."""
+    """Common connection configuration."""
 
     serial_number: str
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class SerialConfig(Config):
-    """Configuration for serial connection."""
+    """Local serial connection parameters."""
 
     device: str
     baudrate: int = 38400
-    bytesize: int = serial.EIGHTBITS
-    parity: str = serial.PARITY_NONE
-    stopbits: int = serial.STOPBITS_ONE
+    bytesize: int = 8
+    parity: serialx.Parity | str = serialx.Parity.NONE
+    stopbits: serialx.StopBits | float = serialx.StopBits.ONE
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Ser2NetConfig(Config):
-    """Configuration for ser2Net connection."""
+    """Raw ser2net TCP endpoint."""
 
     address: str
-
-@dataclass
-class CommandConfig():
-    """Configuration for command settings."""
-
-    timeout: float | None

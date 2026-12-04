@@ -4,7 +4,8 @@
 class CommandPacket:
     """Represents a command packet to be sent to the Elero transmitter.
 
-    Handles construction, encoding, and parsing of command packets for communication with the device.
+    Handles construction, encoding, and parsing of command packets for
+    communication with the device.
     """
 
     EASY_CHECK = 0x4A
