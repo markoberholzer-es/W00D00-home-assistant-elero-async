@@ -82,13 +82,13 @@ Elero drives expose discrete commands rather than arbitrary positions:
 | Open tilt             | Intermediate preset |
 | Close tilt            | Ventilation preset  |
 
-Exact position and tilt sliders are intentionally not advertised because the protocol cannot reliably move to an arbitrary percentage. The reported percentages for known presets are status hints: closed `0`, ventilation `25`, intermediate `75`, and open `100`.
+Exact position and tilt sliders are intentionally not exposed. Elero reports discrete states and presets rather than positions on a continuous percentage scale.
 
 ## Limitations
 
 - The Transmitter Stick supports channels 1 through 15.
 - Channel requests are sent sequentially because multi-channel commands are unreliable on the tested hardware.
-- Movement and stopped responses do not include an exact position. The integration preserves the last known position instead of inventing one.
+- Movement and stopped responses do not include an exact position; the integration exposes only discrete Elero status.
 - Elero-specific protocol status is available as the `elero_status` entity attribute.
 
 ## Troubleshooting
@@ -137,6 +137,6 @@ The suite covers packet encoding, framed stream recovery, queue ordering and shu
 
 ## Version
 
-Current integration version: **1.1.2**.
+Current integration version: **1.1.3**.
 
 See [GitHub Issues](https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async/issues) for support and feature requests.

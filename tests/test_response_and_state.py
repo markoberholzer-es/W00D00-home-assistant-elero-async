@@ -1,15 +1,9 @@
-"""Tests for response decoding and cover-state normalization."""
+"""Tests for response decoding and discrete cover-state normalization."""
 
 from __future__ import annotations
 
 import pytest
 
-from custom_components.elero.const import (
-    POSITION_CLOSED,
-    POSITION_INTERMEDIATE,
-    POSITION_OPEN,
-    POSITION_TILT_VENTILATION,
-)
 from custom_components.elero.cover_state import CoverStateData
 from custom_components.elero.response.response import ResponseUtil
 from custom_components.elero.response.response_status import ResponseStatus
@@ -24,83 +18,48 @@ def test_unknown_status_byte_is_preserved_as_unknown() -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "closed", "position", "tilt"),
+    ("status", "closed"),
     [
-        (ResponseStatus.TOP, False, POSITION_OPEN, None),
-        (ResponseStatus.BOTTOM, True, POSITION_CLOSED, None),
-        (
-            ResponseStatus.INTERMEDIATE,
-            False,
-            POSITION_INTERMEDIATE,
-            POSITION_INTERMEDIATE,
-        ),
-        (
-            ResponseStatus.BOTTOM_INTERMEDIATE,
-            False,
-            POSITION_INTERMEDIATE,
-            POSITION_INTERMEDIATE,
-        ),
-        (
-            ResponseStatus.VENTILATION,
-            False,
-            POSITION_TILT_VENTILATION,
-            POSITION_TILT_VENTILATION,
-        ),
-        (
-            ResponseStatus.TOP_TILT,
-            False,
-            POSITION_TILT_VENTILATION,
-            POSITION_TILT_VENTILATION,
-        ),
+        (ResponseStatus.TOP, False),
+        (ResponseStatus.BOTTOM, True),
+        (ResponseStatus.INTERMEDIATE, False),
+        (ResponseStatus.BOTTOM_INTERMEDIATE, False),
+        (ResponseStatus.VENTILATION, False),
+        (ResponseStatus.TOP_TILT, False),
+        (ResponseStatus.STOPPED, False),
     ],
 )
-def test_stationary_state_mapping(
-    status: ResponseStatus,
-    closed: bool,
-    position: int,
-    tilt: int | None,
-) -> None:
+def test_stationary_state_mapping(status: ResponseStatus, closed: bool) -> None:
     state = CoverStateData.get_for(status)
     assert state.closed is closed
-    assert state.cover_position == position
-    assert state.tilt_position == tilt
     assert not state.is_opening
     assert not state.is_closing
     assert state.elero_status == status.name.lower()
+    assert not hasattr(state, "cover_position")
+    assert not hasattr(state, "tilt_position")
 
 
 @pytest.mark.parametrize(
     "status", [ResponseStatus.START_MOVE_UP, ResponseStatus.MOVING_UP]
 )
-def test_upward_movement_has_no_invented_position(status: ResponseStatus) -> None:
+def test_upward_movement_is_discrete(status: ResponseStatus) -> None:
     state = CoverStateData.get_for(status)
     assert state.is_opening
     assert not state.is_closing
     assert state.closed is False
-    assert state.cover_position is None
 
 
 @pytest.mark.parametrize(
     "status", [ResponseStatus.START_MOVE_DOWN, ResponseStatus.MOVING_DOWN]
 )
-def test_downward_movement_has_no_invented_position(status: ResponseStatus) -> None:
+def test_downward_movement_is_discrete(status: ResponseStatus) -> None:
     state = CoverStateData.get_for(status)
     assert state.is_closing
     assert not state.is_opening
     assert state.closed is False
-    assert state.cover_position is None
-
-
-def test_stopped_cover_is_partially_open_with_unknown_position() -> None:
-    state = CoverStateData.get_for(ResponseStatus.STOPPED)
-    assert state.closed is False
-    assert state.cover_position is None
-    assert not state.is_opening
-    assert not state.is_closing
 
 
 def test_error_status_remains_diagnostic_without_fake_position() -> None:
     state = CoverStateData.get_for(ResponseStatus.OVERHEATED)
     assert state.closed is None
-    assert state.cover_position is None
     assert state.elero_status == "overheated"

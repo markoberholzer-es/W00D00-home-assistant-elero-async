@@ -2,12 +2,6 @@
 
 from struct import pack
 
-from ..const import (
-    POSITION_CLOSED,
-    POSITION_INTERMEDIATE,
-    POSITION_OPEN,
-    POSITION_TILT_VENTILATION,
-)
 from .command_packet import CommandPacket
 from .command_type import CommandType
 
@@ -67,13 +61,3 @@ class CommandUtil:
             return command_bytes[command_type]
         except KeyError as err:
             raise ValueError(f"Unhandled command type {command_type}") from err
-
-    @staticmethod
-    def get_requested_position(command_type: CommandType) -> int | None:
-        """Return the known target position for a movement command."""
-        return {
-            CommandType.UP: POSITION_OPEN,
-            CommandType.INTERMEDIATE: POSITION_INTERMEDIATE,
-            CommandType.VENTILATION: POSITION_TILT_VENTILATION,
-            CommandType.DOWN: POSITION_CLOSED,
-        }.get(command_type)
