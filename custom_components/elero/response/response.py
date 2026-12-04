@@ -10,6 +10,9 @@ Only documentation was added; functional behavior is unchanged.
 from custom_components.elero.command.command_packet import CommandPacket
 from custom_components.elero.response.response_status import ResponseStatus
 
+_STOP_COMMAND_BYTE = 0x10
+_STOP_RESPONSE_STATUSES = {ResponseStatus.STOPPED}
+
 
 class Response:
     """Represents a response from the Elero transmitter.
@@ -50,15 +53,19 @@ class Response:
     def is_response_for(self, cmd: CommandPacket) -> bool:
         """Return ``True`` if this response matches the specified ``cmd``.
 
-        The comparison checks that the response's channel set equals the channel
-        set encoded in ``cmd``. ``EASY_CHECK`` packets are not expected to
-        receive matching responses and always return ``False``.
+        Responses must target the same channel set. STOP commands additionally
+        require a STOP-compatible status so a delayed movement acknowledgement
+        cannot complete a preempting STOP request.
         """
         if cmd is None or cmd.is_easy_check():
             return False
         cmd_bytes = cmd.get_bytes()
         cmd_channels = ResponseUtil.get_channel_ids(cmd_bytes[3], cmd_bytes[4])
-        return self.channels == cmd_channels
+        if self.channels != cmd_channels:
+            return False
+        if cmd.is_easy_send() and cmd.get_command_byte() == _STOP_COMMAND_BYTE:
+            return self.status in _STOP_RESPONSE_STATUSES
+        return True
 
     def __str__(self) -> str:
         """Human-readable representation with status and channel IDs."""

@@ -33,6 +33,7 @@ from .cover_state import CoverStateData
 from .response.response_status import ResponseStatus
 from .transmitter.transmitter import (
     EleroTransmitter,
+    TransmitterCommandPreemptedError,
     TransmitterConnectionError,
     TransmitterResponseTimeoutError,
 )
@@ -199,6 +200,8 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
                     channel, command_type
                 )
             )
+        except TransmitterCommandPreemptedError:
+            return
         except TransmitterResponseTimeoutError as err:
             self._mark_channel_unavailable(channel, err)
 
@@ -244,6 +247,8 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         for channel in channels:
             try:
                 result = await transmitter.async_info(channel)
+            except TransmitterCommandPreemptedError:
+                continue
             except TransmitterResponseTimeoutError as err:
                 self._mark_channel_unavailable(channel, err)
                 continue

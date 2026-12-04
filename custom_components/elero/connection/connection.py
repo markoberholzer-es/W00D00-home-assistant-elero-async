@@ -14,6 +14,7 @@ _LOGGER = logging.getLogger(__name__)
 _SYNC_BYTE = 0xAA
 _VALID_PAYLOAD_LENGTHS = {4, 5}
 _READ_CHUNK_SIZE = 64
+_PREEMPTION_QUIET_PERIOD = 0.75
 
 
 class EleroConnectionError(Exception):
@@ -33,6 +34,7 @@ class Connection(ABC):
         self._port_name = port_name
         self._lock = asyncio.Lock()
         self._read_buffer = bytearray()
+        self._has_abandoned_response = False
 
     @property
     def reader(self) -> asyncio.StreamReader | None:
@@ -58,6 +60,7 @@ class Connection(ABC):
         self._writer = None
         self._reader = None
         self._read_buffer.clear()
+        self._has_abandoned_response = False
         if writer is None:
             return
 
@@ -93,9 +96,13 @@ class Connection(ABC):
                     f"Connection to {self._port_name} is not open"
                 )
 
+            if self._has_abandoned_response and not packet.is_stop_command():
+                await self._quarantine_abandoned_frames()
+
             try:
                 await self._send(packet, effective_timeout)
             except asyncio.CancelledError:
+                self._has_abandoned_response = True
                 raise
             except EleroConnectionError:
                 await self.close()
@@ -112,8 +119,10 @@ class Connection(ABC):
                     timeout=effective_timeout,
                 )
             except asyncio.CancelledError:
+                self._has_abandoned_response = True
                 raise
             except TimeoutError as err:
+                self._has_abandoned_response = True
                 raise EleroResponseTimeoutError(
                     f"No Elero response for packet {packet} after "
                     f"{effective_timeout:g}s"
@@ -127,8 +136,39 @@ class Connection(ABC):
                     f"Reading from {self._port_name} failed"
                 ) from err
 
+            if self._has_abandoned_response:
+                await self._quarantine_abandoned_frames()
+
             _LOGGER.debug("Stick answered %s for packet %s", response, packet)
             return response
+
+    async def _quarantine_abandoned_frames(self) -> None:
+        """Drain stale frames and restore unambiguous response ownership."""
+        try:
+            await self._drain_abandoned_frames()
+        except asyncio.CancelledError:
+            raise
+        except EleroConnectionError:
+            await self.close()
+            raise
+        except (ConnectionError, OSError) as err:
+            await self.close()
+            raise EleroConnectionError(
+                f"Draining responses from {self._port_name} failed"
+            ) from err
+        else:
+            self._has_abandoned_response = False
+
+    async def _drain_abandoned_frames(self) -> None:
+        """Discard late frames until the stream is quiet after abandonment."""
+        while True:
+            try:
+                frame = await asyncio.wait_for(
+                    self._read_frame(), timeout=_PREEMPTION_QUIET_PERIOD
+                )
+            except TimeoutError:
+                return
+            _LOGGER.debug("Discarding post-abandonment frame: %s", frame.hex())
 
     async def _send(self, packet: CommandPacket, timeout: float) -> None:
         """Write and drain a packet within ``timeout`` seconds."""
