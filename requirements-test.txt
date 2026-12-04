@@ -2,4 +2,4 @@ pytest==9.2.0
 pytest-asyncio==1.4.1
 pytest-cov==7.1.0
 ruff==0.17.6
-serialx==1.15.1
+pyserial-asyncio-fast==0.16

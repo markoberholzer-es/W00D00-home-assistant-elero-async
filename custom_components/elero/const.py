@@ -3,7 +3,6 @@
 from datetime import timedelta
 from typing import Final
 
-import serialx
 from homeassistant.components.cover import CoverDeviceClass, CoverEntityFeature
 
 DOMAIN: Final = "elero"
@@ -12,8 +11,8 @@ PRODUCT: Final = "Transmitter Stick"
 
 BAUD_RATE: Final = 38400
 BYTE_SIZE: Final = 8
-PARITY: Final = serialx.Parity.NONE.value
-STOP_BITS: Final = serialx.StopBits.ONE.value
+PARITY: Final = "N"
+STOP_BITS: Final = 1.0
 COMMAND_TIMEOUT: Final = 5.0
 
 REGULAR_INTERVAL: Final = timedelta(seconds=30)

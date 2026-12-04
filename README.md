@@ -133,10 +133,10 @@ Run with branch coverage:
 .venv/bin/python -m pytest --cov --cov-report=term-missing
 ```
 
-The suite covers packet encoding, framed stream recovery, queue ordering and shutdown, Ser2Net parsing, serialx integration, response/state mapping, coordinator polling, and reconnect behavior. GitHub Actions enforces Ruff linting and formatting, at least 50% branch-aware coverage, runs the same unit tests, validates Python compilation and JSON metadata, and smoke-imports the integration against pinned Home Assistant 2026.11.3 on every pull request and push to `master`.
+The suite covers packet encoding, framed stream recovery, queue ordering and shutdown, Ser2Net parsing, local serial integration, response/state mapping, coordinator polling, and reconnect behavior. GitHub Actions enforces Ruff linting and formatting, at least 50% branch-aware coverage, runs the same unit tests, validates Python compilation and JSON metadata, and smoke-imports the integration against pinned Home Assistant 2026.12.0 on every pull request and push to `master`.
 
 ## Version
 
-Current integration version: **1.1.0**.
+Current integration version: **1.1.1**.
 
 See [GitHub Issues](https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async/issues) for support and feature requests.

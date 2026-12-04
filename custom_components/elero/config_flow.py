@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
@@ -16,7 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_ADDRESS, CONF_NAME, CONF_TIMEOUT
 from homeassistant.core import callback
 from homeassistant.helpers import selector
-from homeassistant.helpers.selector import SelectSelectorMode
+from homeassistant.helpers.selector import NumberSelectorMode, SelectSelectorMode
 from homeassistant.helpers.service_info.usb import UsbServiceInfo
 from homeassistant.helpers.translation import async_get_translations
 
@@ -39,12 +40,40 @@ from .const import (
 from .transmitter.transmitter import EleroTransmitter, TransmitterConnectionError
 
 _LOGGER = logging.getLogger(__name__)
-_TIMEOUT_VALIDATOR = vol.All(vol.Coerce(float), vol.Range(min=0.1, max=60.0))
-_BAUD_RATE_VALIDATOR = vol.All(vol.Coerce(int), vol.Range(min=1200, max=921600))
-_BYTE_SIZE_VALIDATOR = vol.All(vol.Coerce(int), vol.In([5, 6, 7, 8]))
-_PARITY_VALIDATOR = vol.All(str, vol.In(["N", "E", "O", "M", "S"]))
-_STOP_BITS_VALIDATOR = vol.All(vol.Coerce(float), vol.In([1.0, 1.5, 2.0]))
 _ADDRESS_VALIDATOR = vol.All(str, str.strip, vol.Length(min=1))
+_BYTE_SIZE_OPTIONS = ["5", "6", "7", "8"]
+_PARITY_OPTIONS = ["N", "E", "O", "M", "S"]
+_STOP_BITS_OPTIONS = ["1", "1.5", "2"]
+
+
+def _number_selector(
+    minimum: float, maximum: float, step: float
+) -> selector.NumberSelector:
+    """Return a compact numeric input."""
+    return selector.NumberSelector(
+        selector.NumberSelectorConfig(
+            min=minimum,
+            max=maximum,
+            step=step,
+            mode=NumberSelectorMode.BOX,
+        )
+    )
+
+
+def _dropdown(options: list[str]) -> selector.SelectSelector:
+    """Return a compact single-value dropdown."""
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=options,
+            mode=SelectSelectorMode.DROPDOWN,
+        )
+    )
+
+
+def _format_number_option(value: Any) -> str:
+    """Format existing numeric config values for string selector options."""
+    number = float(value)
+    return str(int(number)) if number.is_integer() else str(number)
 
 
 def build_data_schema(addresses: list[str], default_address: str) -> vol.Schema:
@@ -66,11 +95,57 @@ def build_data_schema(addresses: list[str], default_address: str) -> vol.Schema:
                 ),
                 _ADDRESS_VALIDATOR,
             ),
-            vol.Required(CONF_TIMEOUT, default=COMMAND_TIMEOUT): _TIMEOUT_VALIDATOR,
-            vol.Optional(CONF_BAUD_RATE, default=BAUD_RATE): _BAUD_RATE_VALIDATOR,
-            vol.Optional(CONF_BYTE_SIZE, default=BYTE_SIZE): _BYTE_SIZE_VALIDATOR,
-            vol.Optional(CONF_PARITY, default=PARITY): _PARITY_VALIDATOR,
-            vol.Optional(CONF_STOP_BITS, default=STOP_BITS): _STOP_BITS_VALIDATOR,
+            vol.Required(CONF_TIMEOUT, default=COMMAND_TIMEOUT): _number_selector(
+                0.1, 60.0, 0.1
+            ),
+            vol.Optional(CONF_BAUD_RATE, default=BAUD_RATE): _number_selector(
+                1200, 921600, 1
+            ),
+            vol.Optional(CONF_BYTE_SIZE, default=str(BYTE_SIZE)): _dropdown(
+                _BYTE_SIZE_OPTIONS
+            ),
+            vol.Optional(CONF_PARITY, default=PARITY): _dropdown(_PARITY_OPTIONS),
+            vol.Optional(
+                CONF_STOP_BITS,
+                default=_format_number_option(STOP_BITS),
+            ): _dropdown(_STOP_BITS_OPTIONS),
+        },
+        extra=vol.PREVENT_EXTRA,
+    )
+
+
+def build_options_schema(
+    options: Mapping[str, Any], data: Mapping[str, Any]
+) -> vol.Schema:
+    """Build the compact communication options form."""
+    baud_rate = options.get(CONF_BAUD_RATE, data.get(CONF_BAUD_RATE, BAUD_RATE))
+    byte_size = options.get(CONF_BYTE_SIZE, data.get(CONF_BYTE_SIZE, BYTE_SIZE))
+    parity = options.get(CONF_PARITY, data.get(CONF_PARITY, PARITY))
+    stop_bits = options.get(CONF_STOP_BITS, data.get(CONF_STOP_BITS, STOP_BITS))
+    timeout = options.get(CONF_TIMEOUT, data.get(CONF_TIMEOUT, COMMAND_TIMEOUT))
+
+    return vol.Schema(
+        {
+            vol.Optional(
+                CONF_BAUD_RATE,
+                default=float(baud_rate),
+            ): _number_selector(1200, 921600, 1),
+            vol.Optional(
+                CONF_BYTE_SIZE,
+                default=_format_number_option(byte_size),
+            ): _dropdown(_BYTE_SIZE_OPTIONS),
+            vol.Optional(
+                CONF_PARITY,
+                default=str(parity),
+            ): _dropdown(_PARITY_OPTIONS),
+            vol.Optional(
+                CONF_STOP_BITS,
+                default=_format_number_option(stop_bits),
+            ): _dropdown(_STOP_BITS_OPTIONS),
+            vol.Optional(
+                CONF_TIMEOUT,
+                default=float(timeout),
+            ): _number_selector(0.1, 60.0, 0.1),
         },
         extra=vol.PREVENT_EXTRA,
     )
@@ -352,37 +427,5 @@ class EleroOptionsFlowHandler(OptionsFlow):
         data = self.config_entry.data
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_BAUD_RATE,
-                        default=options.get(
-                            CONF_BAUD_RATE, data.get(CONF_BAUD_RATE, BAUD_RATE)
-                        ),
-                    ): _BAUD_RATE_VALIDATOR,
-                    vol.Optional(
-                        CONF_BYTE_SIZE,
-                        default=options.get(
-                            CONF_BYTE_SIZE, data.get(CONF_BYTE_SIZE, BYTE_SIZE)
-                        ),
-                    ): _BYTE_SIZE_VALIDATOR,
-                    vol.Optional(
-                        CONF_PARITY,
-                        default=options.get(CONF_PARITY, data.get(CONF_PARITY, PARITY)),
-                    ): _PARITY_VALIDATOR,
-                    vol.Optional(
-                        CONF_STOP_BITS,
-                        default=options.get(
-                            CONF_STOP_BITS, data.get(CONF_STOP_BITS, STOP_BITS)
-                        ),
-                    ): _STOP_BITS_VALIDATOR,
-                    vol.Optional(
-                        CONF_TIMEOUT,
-                        default=options.get(
-                            CONF_TIMEOUT, data.get(CONF_TIMEOUT, COMMAND_TIMEOUT)
-                        ),
-                    ): _TIMEOUT_VALIDATOR,
-                },
-                extra=vol.PREVENT_EXTRA,
-            ),
+            data_schema=build_options_schema(options, data),
         )

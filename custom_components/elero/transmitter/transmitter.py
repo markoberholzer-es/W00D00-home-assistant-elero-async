@@ -6,7 +6,8 @@ import asyncio
 import logging
 import time
 
-import serialx
+from serial.tools import list_ports
+from serial.tools.list_ports_common import ListPortInfo
 
 from ..command.command import Command, CommandResult
 from ..command.command_queue import CommandQueue, CommandQueueClosedError
@@ -71,14 +72,19 @@ class EleroTransmitter:
             )
         except asyncio.CancelledError:
             raise
+        except TimeoutError as err:
+            await self._connection.close()
+            raise TransmitterConnectionError(
+                f"Timed out after {self._timeout:g}s opening Elero transmitter "
+                f"{self._serial_number}"
+            ) from err
         except (
             OSError,
-            TimeoutError,
             SerialConnectionError,
             Ser2NetConnectionError,
         ) as err:
             raise TransmitterConnectionError(
-                f"Failed to open Elero transmitter {self._serial_number}"
+                f"Failed to open Elero transmitter {self._serial_number}: {err}"
             ) from err
 
         if self._connection.is_open():
@@ -186,18 +192,16 @@ class EleroTransmitter:
                 self._learned_channels[channel] = response.get_status()
 
     @staticmethod
-    async def async_get_serial_devices(
-        hass,
-    ) -> dict[str, serialx.SerialPortInfo]:
+    async def async_get_serial_devices(hass) -> dict[str, ListPortInfo]:
         """Discover local serial devices without blocking the event loop."""
         return await hass.async_add_executor_job(EleroTransmitter.get_serial_devices)
 
     @staticmethod
-    def get_serial_devices() -> dict[str, serialx.SerialPortInfo]:
+    def get_serial_devices() -> dict[str, ListPortInfo]:
         """Return connected Elero transmitter sticks keyed by device path."""
         return {
             port.device: port
-            for port in serialx.list_serial_ports()
+            for port in list_ports.comports(include_links=True)
             if port.manufacturer == BRAND
             and port.product == PRODUCT
             and port.serial_number
