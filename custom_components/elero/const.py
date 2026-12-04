@@ -18,13 +18,7 @@ COMMAND_TIMEOUT: Final = 5.0
 REGULAR_INTERVAL: Final = timedelta(seconds=30)
 FAST_INTERVAL: Final = timedelta(seconds=2)
 
-ATTR_REQUEST_POSITION: Final = "request_position"
 ATTR_ELERO_STATUS: Final = "elero_status"
-
-POSITION_CLOSED: Final = 0
-POSITION_TILT_VENTILATION: Final = 25
-POSITION_INTERMEDIATE: Final = 75
-POSITION_OPEN: Final = 100
 
 CONF_BAUD_RATE: Final = "baud_rate"
 CONF_BYTE_SIZE: Final = "byte_size"

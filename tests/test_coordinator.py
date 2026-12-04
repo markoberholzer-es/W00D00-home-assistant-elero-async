@@ -108,8 +108,10 @@ async def test_full_poll_updates_all_channels() -> None:
     data = await coordinator._async_update_data()
 
     assert transmitter.info_calls == [1, 2]
-    assert data["SERIAL_1"].cover_position == 100
-    assert data["SERIAL_2"].cover_position == 0
+    assert data["SERIAL_1"].elero_status == "top"
+    assert data["SERIAL_1"].closed is False
+    assert data["SERIAL_2"].elero_status == "bottom"
+    assert data["SERIAL_2"].closed is True
     assert coordinator.update_interval == REGULAR_INTERVAL
 
 
@@ -151,7 +153,7 @@ async def test_failed_poll_reconnects_once(monkeypatch) -> None:
     assert failed.closed
     assert replacement.opened
     assert coordinator.transmitter is replacement
-    assert data["SERIAL_1"].cover_position == 0
+    assert data["SERIAL_1"].closed is True
 
 
 async def test_second_poll_failure_becomes_update_failed(monkeypatch) -> None:
@@ -225,7 +227,7 @@ async def test_timed_out_channel_recovers_on_later_response() -> None:
     data = await coordinator._async_update_data()
 
     assert coordinator.is_channel_available(6)
-    assert data["SERIAL_6"].cover_position == 0
+    assert data["SERIAL_6"].closed is True
 
 
 async def test_command_response_timeout_does_not_reconnect() -> None:

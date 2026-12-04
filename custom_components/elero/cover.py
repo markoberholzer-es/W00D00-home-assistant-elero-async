@@ -17,10 +17,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .command.command_type import CommandType
-from .command.command_util import CommandUtil
 from .const import (
     ATTR_ELERO_STATUS,
-    ATTR_REQUEST_POSITION,
     BRAND,
     DOMAIN,
     ELERO_COVER_DEVICE_CLASSES,
@@ -70,6 +68,7 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
     """One learned Elero transmitter channel."""
 
     _attr_has_entity_name = True
+    _attr_assumed_state = True
 
     def __init__(
         self,
@@ -83,7 +82,6 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         super().__init__(coordinator)
         self._serial_number = serial_number
         self._channel = channel
-        self._request_position: int | None = None
 
         self._attr_unique_id = f"{serial_number.lower()}_{channel}"
         self._attr_name = channel_name or f"Channel {channel}"
@@ -112,8 +110,6 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         self._attr_is_closed: bool | None = None
         self._attr_is_opening = False
         self._attr_is_closing = False
-        self._attr_current_cover_position: int | None = None
-        self._attr_current_cover_tilt_position: int | None = None
 
     @property
     def available(self) -> bool:
@@ -127,7 +123,6 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         """Expose the requested preset and raw Elero status."""
         cover_data = self._get_cover_data()
         return {
-            ATTR_REQUEST_POSITION: self._request_position,
             ATTR_ELERO_STATUS: (
                 cover_data.elero_status if cover_data is not None else None
             ),
@@ -156,7 +151,6 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
     async def _async_send_command(self, command_type: CommandType) -> None:
         """Send a command and refresh coordinator state."""
         await self.coordinator.async_send_command(self._channel, command_type)
-        self._request_position = CommandUtil.get_requested_position(command_type)
 
         if command_type == CommandType.STOP:
             self.coordinator.unregister_fast_channel(self._channel)
@@ -178,19 +172,8 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         """Update entity attributes while preserving unknown positions."""
         cover_data = self._get_cover_data()
         if cover_data is not None:
-            if cover_data.closed is not None:
-                self._attr_is_closed = cover_data.closed
+            self._attr_is_closed = cover_data.closed
             self._attr_is_opening = cover_data.is_opening
             self._attr_is_closing = cover_data.is_closing
-            if cover_data.cover_position is not None:
-                self._attr_current_cover_position = cover_data.cover_position
-            if cover_data.tilt_position is not None:
-                self._attr_current_cover_tilt_position = cover_data.tilt_position
-
-            if (
-                self._request_position is not None
-                and self._request_position == cover_data.cover_position
-            ):
-                self.coordinator.unregister_fast_channel(self._channel)
 
         super()._handle_coordinator_update()
