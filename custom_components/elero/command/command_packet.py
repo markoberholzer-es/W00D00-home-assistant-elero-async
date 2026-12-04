@@ -58,6 +58,18 @@ class CommandPacket:
         """
         return len(self._data) > 2 and self._data[2] == self.EASY_CHECK
 
+    def is_easy_send(self) -> bool:
+        """Return whether this is an EASY_SEND movement command."""
+        return len(self._data) > 5 and self._data[2] == self.EASY_SEND
+
+    def get_command_byte(self) -> int | None:
+        """Return the EASY_SEND command byte, if present."""
+        return self._data[5] if self.is_easy_send() else None
+
+    def is_stop_command(self) -> bool:
+        """Return whether this is an EASY_SEND STOP command."""
+        return self.get_command_byte() == 0x10
+
     def get_response_length(self) -> int:
         """Get the expected length of the response packet.
 

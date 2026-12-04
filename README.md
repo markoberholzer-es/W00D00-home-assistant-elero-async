@@ -137,6 +137,6 @@ The suite covers packet encoding, framed stream recovery, queue ordering and shu
 
 ## Version
 
-Current integration version: **1.1.1**.
+Current integration version: **1.1.2**.
 
 See [GitHub Issues](https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async/issues) for support and feature requests.

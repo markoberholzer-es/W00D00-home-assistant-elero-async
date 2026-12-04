@@ -1,4 +1,4 @@
-"""Cancellation-safe asynchronous priority queue for Elero commands."""
+"""STOP-preemptive asynchronous priority queue for Elero commands."""
 
 from __future__ import annotations
 
@@ -8,18 +8,20 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from .command import Command
+from .command_type import CommandType
 
 ProcessCommand = Callable[[Command], Awaitable[Any]]
 
 
 class CommandQueue:
-    """Process commands sequentially in priority order."""
+    """Process by priority and let STOP preempt an active response wait."""
 
     def __init__(self) -> None:
         self._queue: list[Command] = []
         self._queue_event = asyncio.Event()
         self._processing_task: asyncio.Task[None] | None = None
         self._active_command: Command | None = None
+        self._active_process_task: asyncio.Task[Any] | None = None
         self._closed = False
 
     def start(self, process_func: ProcessCommand) -> None:
@@ -33,11 +35,66 @@ class CommandQueue:
             )
 
     def add_command(self, command: Command) -> None:
-        """Add a command without dropping another caller's future."""
+        """Queue a command and let STOP preempt the active response wait."""
         if self._closed:
             raise RuntimeError("Command queue is closed")
+
+        if command.get_command_type() == CommandType.STOP:
+            existing_stop = self._find_matching_stop(command)
+            if existing_stop is not None:
+                self._link_result(existing_stop, command)
+                return
+
         heapq.heappush(self._queue, command)
         self._queue_event.set()
+
+        active = self._active_command
+        active_task = self._active_process_task
+        if (
+            command.get_command_type() == CommandType.STOP
+            and active is not None
+            and active_task is not None
+            and not active_task.done()
+            and command.get_priority() > active.get_priority()
+        ):
+            active_task.cancel()
+
+    def _find_matching_stop(self, command: Command) -> Command | None:
+        """Find an active or pending STOP for the same channel set."""
+        active = self._active_command
+        if (
+            active is not None
+            and active.get_command_type() == CommandType.STOP
+            and active.get_channel_ids() == command.get_channel_ids()
+        ):
+            return active
+
+        return next(
+            (
+                pending
+                for pending in self._queue
+                if pending.get_command_type() == CommandType.STOP
+                and pending.get_channel_ids() == command.get_channel_ids()
+            ),
+            None,
+        )
+
+    @staticmethod
+    def _link_result(source: Command, target: Command) -> None:
+        """Complete a duplicate STOP with the original STOP result."""
+        target_future = target.get_future()
+
+        def copy_result(source_future: asyncio.Future[Any]) -> None:
+            if target_future.done():
+                return
+            if source_future.cancelled():
+                target_future.cancel()
+            elif error := source_future.exception():
+                target_future.set_exception(error)
+            else:
+                target_future.set_result(source_future.result())
+
+        source.get_future().add_done_callback(copy_result)
 
     async def _process_commands(self, process_func: ProcessCommand) -> None:
         """Run commands and settle every command future exactly once."""
@@ -53,15 +110,29 @@ class CommandQueue:
                     self._queue_event.clear()
                 self._active_command = command
                 future = command.get_future()
+                process_task = asyncio.create_task(process_func(command))
+                self._active_process_task = process_task
 
                 try:
-                    result = await process_func(command)
+                    result = await process_task
                 except asyncio.CancelledError:
+                    current_task = asyncio.current_task()
+                    queue_is_closing = self._closed or (
+                        current_task is not None and current_task.cancelling()
+                    )
+                    if queue_is_closing:
+                        if not future.done():
+                            future.set_exception(
+                                CommandQueueClosedError("Command queue closed")
+                            )
+                        raise
                     if not future.done():
                         future.set_exception(
-                            CommandQueueClosedError("Command queue closed")
+                            CommandPreemptedError(
+                                f"Command {command.get_command_type().name} was "
+                                "preempted by a STOP command"
+                            )
                         )
-                    raise
                 except Exception as err:  # Forward protocol errors to the caller.
                     if not future.done():
                         future.set_exception(err)
@@ -69,6 +140,7 @@ class CommandQueue:
                     if not future.done():
                         future.set_result(result)
                 finally:
+                    self._active_process_task = None
                     self._active_command = None
         finally:
             active = self._active_command
@@ -76,6 +148,7 @@ class CommandQueue:
                 active.get_future().set_exception(
                     CommandQueueClosedError("Command queue closed")
                 )
+            self._active_process_task = None
             self._active_command = None
 
     async def close(self) -> None:
@@ -99,6 +172,10 @@ class CommandQueue:
                 future.set_exception(CommandQueueClosedError("Command queue closed"))
         self._queue.clear()
         self._queue_event.clear()
+
+
+class CommandPreemptedError(Exception):
+    """Raised when a STOP command interrupts an active response wait."""
 
 
 class CommandQueueClosedError(Exception):

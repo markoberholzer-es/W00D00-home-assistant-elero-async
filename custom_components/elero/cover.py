@@ -116,6 +116,13 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         self._attr_current_cover_tilt_position: int | None = None
 
     @property
+    def available(self) -> bool:
+        """Return whether the coordinator and this radio channel are available."""
+        return super().available and self.coordinator.is_channel_available(
+            self._channel
+        )
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Expose the requested preset and raw Elero status."""
         cover_data = self._get_cover_data()

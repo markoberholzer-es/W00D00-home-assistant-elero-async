@@ -10,10 +10,18 @@ from serial.tools import list_ports
 from serial.tools.list_ports_common import ListPortInfo
 
 from ..command.command import Command, CommandResult
-from ..command.command_queue import CommandQueue, CommandQueueClosedError
+from ..command.command_queue import (
+    CommandPreemptedError,
+    CommandQueue,
+    CommandQueueClosedError,
+)
 from ..command.command_type import CommandType
 from ..connection.config import Ser2NetConfig, SerialConfig
-from ..connection.connection import Connection, EleroConnectionError
+from ..connection.connection import (
+    Connection,
+    EleroConnectionError,
+    EleroResponseTimeoutError,
+)
 from ..connection.ser2net_connection import (
     Ser2NetConnection,
     Ser2NetConnectionError,
@@ -61,6 +69,8 @@ class EleroTransmitter:
         """Process one queued command."""
         try:
             return await self._process_command(command)
+        except EleroResponseTimeoutError as err:
+            raise TransmitterResponseTimeoutError(str(err)) from err
         except EleroConnectionError as err:
             raise TransmitterConnectionError(str(err)) from err
 
@@ -108,6 +118,8 @@ class EleroTransmitter:
         """Await a command and translate queue shutdown into a connection error."""
         try:
             return await command.get_future()
+        except CommandPreemptedError as err:
+            raise TransmitterCommandPreemptedError(str(err)) from err
         except CommandQueueClosedError as err:
             raise TransmitterConnectionError("Elero command queue was closed") from err
 
@@ -206,6 +218,14 @@ class EleroTransmitter:
             and port.product == PRODUCT
             and port.serial_number
         }
+
+
+class TransmitterCommandPreemptedError(Exception):
+    """Raised when STOP supersedes an active command response wait."""
+
+
+class TransmitterResponseTimeoutError(Exception):
+    """Raised when a receiver does not return a radio response in time."""
 
 
 class TransmitterConnectionError(Exception):

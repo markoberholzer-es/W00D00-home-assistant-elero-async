@@ -11,7 +11,11 @@ from custom_components.elero.command.command_type import CommandType
 from custom_components.elero.const import FAST_INTERVAL, REGULAR_INTERVAL
 from custom_components.elero.coordinator import EleroDataUpdateCoordinator
 from custom_components.elero.response.response_status import ResponseStatus
-from custom_components.elero.transmitter.transmitter import TransmitterConnectionError
+from custom_components.elero.transmitter.transmitter import (
+    TransmitterCommandPreemptedError,
+    TransmitterConnectionError,
+    TransmitterResponseTimeoutError,
+)
 
 
 @dataclass
@@ -37,9 +41,17 @@ class FakeTransmitter:
         statuses: dict[int, ResponseStatus],
         *,
         fail_info: bool = False,
+        timeout_channels: set[int] | None = None,
+        timeout_commands: set[int] | None = None,
+        preempt_channels: set[int] | None = None,
+        preempt_commands: set[int] | None = None,
     ) -> None:
         self.statuses = statuses
         self.fail_info = fail_info
+        self.timeout_channels = timeout_channels or set()
+        self.timeout_commands = timeout_commands or set()
+        self.preempt_channels = preempt_channels or set()
+        self.preempt_commands = preempt_commands or set()
         self.info_calls: list[int] = []
         self.command_calls: list[tuple[int, CommandType]] = []
         self.closed = False
@@ -65,6 +77,10 @@ class FakeTransmitter:
         self.info_calls.append(channel)
         if self.fail_info:
             raise TransmitterConnectionError("link lost")
+        if channel in self.preempt_channels:
+            raise TransmitterCommandPreemptedError(f"channel {channel} preempted")
+        if channel in self.timeout_channels:
+            raise TransmitterResponseTimeoutError(f"channel {channel} timed out")
         return dict(self.statuses)
 
     async def async_change_request_command(
@@ -73,6 +89,10 @@ class FakeTransmitter:
         self.command_calls.append((channel, command_type))
         if self.fail_info:
             raise TransmitterConnectionError("link lost")
+        if channel in self.preempt_commands:
+            raise TransmitterCommandPreemptedError(f"channel {channel} preempted")
+        if channel in self.timeout_commands:
+            raise TransmitterResponseTimeoutError(f"channel {channel} timed out")
         return dict(self.statuses)
 
 
@@ -163,3 +183,94 @@ async def test_missing_parity_uses_backend_compatible_default() -> None:
     serial_config = transmitter._connection._serial_config
     assert serial_config.parity == "N"
     await transmitter.async_close()
+
+
+async def test_channel_timeout_does_not_reconnect_or_block_other_channels() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {
+            1: ResponseStatus.TOP,
+            6: ResponseStatus.BOTTOM,
+            7: ResponseStatus.INTERMEDIATE,
+        },
+        timeout_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    data = await coordinator._async_update_data()
+
+    assert transmitter.info_calls == [1, 6, 7]
+    assert coordinator.transmitter is transmitter
+    assert not transmitter.closed
+    assert "SERIAL_1" in data
+    assert "SERIAL_6" not in data
+    assert "SERIAL_7" in data
+    assert coordinator.is_channel_available(1)
+    assert not coordinator.is_channel_available(6)
+    assert coordinator.is_channel_available(7)
+
+
+async def test_timed_out_channel_recovers_on_later_response() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.BOTTOM},
+        timeout_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator._async_update_data()
+    assert not coordinator.is_channel_available(6)
+
+    transmitter.timeout_channels.clear()
+    data = await coordinator._async_update_data()
+
+    assert coordinator.is_channel_available(6)
+    assert data["SERIAL_6"].cover_position == 0
+
+
+async def test_command_response_timeout_does_not_reconnect() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.BOTTOM},
+        timeout_commands={6},
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator.async_send_command(6, CommandType.UP)
+
+    assert transmitter.command_calls == [(6, CommandType.UP)]
+    assert coordinator.transmitter is transmitter
+    assert not transmitter.closed
+    assert not coordinator.is_channel_available(6)
+
+
+async def test_preempted_info_request_continues_without_marking_unavailable() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.MOVING_UP, 7: ResponseStatus.BOTTOM},
+        preempt_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    data = await coordinator._async_update_data()
+
+    assert transmitter.info_calls == [6, 7]
+    assert "SERIAL_6" not in data
+    assert "SERIAL_7" in data
+    assert coordinator.is_channel_available(6)
+    assert coordinator.transmitter is transmitter
+
+
+async def test_preempted_movement_command_is_superseded_without_failure() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.STOPPED},
+        preempt_commands={6},
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator.async_send_command(6, CommandType.UP)
+
+    assert transmitter.command_calls == [(6, CommandType.UP)]
+    assert coordinator.is_channel_available(6)
+    assert coordinator.transmitter is transmitter
