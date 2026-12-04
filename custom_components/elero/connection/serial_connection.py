@@ -1,74 +1,55 @@
-"""Asynchronous direct-serial (USB/COM) connection for Elero devices.
+"""Asynchronous local serial transport for Elero devices."""
 
-This module implements :class:`SerialConnection`, a concrete :class:`Connection`
-that opens a serial port using ``serial_asyncio_fast`` and exposes the common
-send/receive interface shared by the integration.
+from __future__ import annotations
 
-Configuration is provided via :class:`~custom_components.elero.connection.config.SerialConfig`:
-    * ``device``: Port path/URL (e.g., ``/dev/ttyUSB0`` or ``COM3``)
-    * ``baudrate``: Integer baud rate
-    * ``bytesize``: Data bits (typically 8)
-    * ``stopbits``: Stop bits (e.g., 1)
-    * ``parity``: Parity (e.g., ``serial.PARITY_NONE``)
-
-Only docstrings were added; functional behavior is unchanged.
-"""
-
+import asyncio
 import logging
 
-import serial_asyncio_fast
-from serial import SerialException
+import serialx
 
-from custom_components.elero.connection.config import SerialConfig
-from custom_components.elero.connection.connection import Connection
+from .config import SerialConfig
+from .connection import Connection
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class SerialConnection(Connection):
-    """Connection class for Elero devices over direct serial (USB/COM port)."""
-
-    # Class managing an asynchronous serial connection.
+    """Direct serial connection to an Elero transmitter."""
 
     def __init__(self, serial_config: SerialConfig) -> None:
-        """Create a serial connection with the provided configuration.
-
-        Args:
-            serial_config: Serial port parameters (device, baudrate, etc.) used
-                to initialize the underlying transport.
-        """
         super().__init__(serial_config.device)
         self._serial_config = serial_config
-        self._writer = None
-        self._reader = None
 
     async def open_connection(self) -> None:
-        """Open the serial connection using ``serial_asyncio_fast``.
+        """Open the configured serial stream."""
+        if self.is_open():
+            return
 
-        On success, the internal reader/writer streams are populated. Errors
-        from the OS or the serial layer are logged and re-raised.
-        """
-        if not self.is_open():
-            _LOGGER.debug("Opening serial connection to %s", self._port_name)
-            try:
-                reader, writer = await serial_asyncio_fast.open_serial_connection(
-                    url=self._serial_config.device,
-                    baudrate=self._serial_config.baudrate,
-                    bytesize=self._serial_config.bytesize,
-                    stopbits=self._serial_config.stopbits,
-                    parity=self._serial_config.parity,
-                )
-                self._writer = writer
-                self._reader = reader
-            except (Exception) as ex:
-                _LOGGER.debug("Failed to open serial port %s: %s", self._port_name, ex)
-                await self.close()
-                raise SerialConnectionError(
-                    f"Failed to open serial port {self._port_name}"
-                ) from ex
+        _LOGGER.debug("Opening serial connection to %s", self._port_name)
+        try:
+            reader, writer = await serialx.open_serial_connection(
+                url=self._serial_config.device,
+                baudrate=self._serial_config.baudrate,
+                byte_size=self._serial_config.bytesize,
+                stopbits=serialx.StopBits(self._serial_config.stopbits),
+                parity=serialx.Parity(self._serial_config.parity),
+            )
+            self._reader = reader
+            self._writer = writer
+        except asyncio.CancelledError:
+            raise
+        except (
+            OSError,
+            TimeoutError,
+            ValueError,
+            serialx.SerialException,
+            serialx.UnsupportedSetting,
+        ) as err:
+            await self.close()
+            raise SerialConnectionError(
+                f"Failed to open serial port {self._port_name}"
+            ) from err
 
 
 class SerialConnectionError(Exception):
-    """Exception raised for serial connection errors."""
-
-    pass
+    """Raised when a local serial connection cannot be opened."""

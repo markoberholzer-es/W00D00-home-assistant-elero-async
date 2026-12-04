@@ -1,103 +1,87 @@
 {
-    "entity": {
-        "cover": {
-            "elero": {
-                "name": {
-                    "channel": "Kanal"
-                },
-                "state": {
-                    "intermediate": "Zwischenpos.",
-                    "stopped": "Gestoppt",
-                    "ventilation_tilt": "Lüftung/Kippe",
-                    "undefined": "Unbekannt"
-                }
-            }
-        }
+  "config": {
+    "flow_title": "{model} ({serial})",
+    "abort": {
+      "already_configured": "Dieser Sender ist bereits konfiguriert.",
+      "no_channels": "Der Sender hat keine eingelernten Kanäle.",
+      "unknown": "Die Einrichtung konnte nicht fortgesetzt werden."
     },
-    "config": {
-        "flow_title": "{model} ({serial})",
-        "abort": {
-            "already_configured": "Dieser Sender ist bereits konfiguriert."
-        },
-        "error": {
-            "connection_error": "Verbindungsfehler. Stellen Sie sicher, dass das Gerät angeschlossen ist und die Einstellungen korrekt sind.",
-            "address_exists": "Ein Sender mit dieser Adresse existiert bereits.",
-            "unknown": "Unbekannter Fehler aufgetreten."
-        },
-        "step": {
-            "user": {
-                "title": "Elero Transmitter Einrichtung",
-                "description": "Konfigurieren Sie Ihren Elero Transmitter.",
-                "data": {
-                    "name": "Sendername",
-                    "address": "Senderadresse",
-                    "timeout": "Zeitüberschreitung (Sek.)",
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Datenbits",
-                    "parity": "Parität",
-                    "stop_bits": "Stoppbits"
-                }
-            },
-            "channels": {
-                "title": "Kanal {channel} konfigurieren",
-                "data": {
-                    "name": "Kanal",
-                    "device_class": "Geräteklasse",
-                    "supported_features": "Unterstützte Funktionen"
-                }
-            },
-            "usb_confirm": {
-                "title": "Elero Transmitter Einrichtung",
-                "description": "Konfigurieren Sie Ihren Elero Transmitter  (Gerät: {serial}).",
-                "data": {
-                    "name": "Sendername",
-                    "address": "Senderadresse",
-                    "timeout": "Zeitüberschreitung (Sek.)",
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Datenbits",
-                    "parity": "Parität",
-                    "stop_bits": "Stoppbits"
-                }
-            }
-        }
+    "error": {
+      "connection_error": "Kommunikation mit dem Sender fehlgeschlagen. Prüfen Sie Adresse und Verbindungseinstellungen.",
+      "address_exists": "Ein Sender mit dieser Adresse existiert bereits.",
+      "no_channels": "Der Sender antwortet, hat aber keine eingelernten Kanäle. Lernen Sie mindestens einen Empfänger ein und versuchen Sie es erneut."
     },
-    "options": {
-        "step": {
-            "init": {
-                "title": "Serielle Konfiguration",
-                "description": "Passen Sie die Kommunikationseinstellungen an.",
-                "data": {
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Datenbits",
-                    "parity": "Parität",
-                    "stop_bits": "Stoppbits",
-                    "timeout": "Timeout (Sekunden)"
-                }
-            }
+    "step": {
+      "user": {
+        "title": "Elero-Sender einrichten",
+        "description": "Wählen Sie ein lokales serielles Gerät oder geben Sie einen TCP-Endpunkt wie tcp://192.168.1.10:20109 ein.",
+        "data": {
+          "name": "Sendername",
+          "address": "Senderadresse",
+          "timeout": "Zeitüberschreitung (Sekunden)",
+          "baud_rate": "Baudrate",
+          "byte_size": "Datenbits",
+          "parity": "Parität",
+          "stop_bits": "Stoppbits"
         }
-    },
-    "selector": {
-        "supported_features": {
-            "options": {
-                "close_tilt": "Kippen schließen",
-                "down": "Ab",
-                "open_tilt": "Kippen öffnen",
-                "set_position": "Position setzen",
-                "set_tilt_position": "Kipp-Position setzen",
-                "stop_tilt": "Kippen stoppen",
-                "stop": "Stopp",
-                "up": "Auf"
-            }
-        },
-        "device_class": {
-            "options": {
-                "blind": "Jalousie",
-                "shade": "Markise",
-                "shutter": "Rollladen"
-            }
+      },
+      "channels": {
+        "title": "Kanal {channel} konfigurieren",
+        "data": {
+          "name": "Kanalname",
+          "device_class": "Geräteklasse",
+          "supported_features": "Unterstützte Funktionen"
         }
-    },
-    "common": {
-        "default_channel_name": "Kanal"
+      },
+      "usb_confirm": {
+        "title": "Elero-Sender einrichten",
+        "description": "Konfigurieren Sie Ihren Elero-Sender (Gerät: {serial}).",
+        "data": {
+          "name": "Sendername",
+          "address": "Senderadresse",
+          "timeout": "Zeitüberschreitung (Sekunden)",
+          "baud_rate": "Baudrate",
+          "byte_size": "Datenbits",
+          "parity": "Parität",
+          "stop_bits": "Stoppbits"
+        }
+      }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Elero-Optionen",
+        "description": "Passen Sie die Kommunikationseinstellungen an. Beim Speichern wird die Integration neu geladen.",
+        "data": {
+          "baud_rate": "Baudrate",
+          "byte_size": "Datenbits",
+          "parity": "Parität",
+          "stop_bits": "Stoppbits",
+          "timeout": "Befehls-Timeout (Sekunden)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "supported_features": {
+      "options": {
+        "close_tilt": "Lüftungsposition",
+        "down": "Schließen",
+        "open_tilt": "Zwischenposition",
+        "stop": "Stopp",
+        "up": "Öffnen"
+      }
+    },
+    "device_class": {
+      "options": {
+        "blind": "Jalousie",
+        "shade": "Markise",
+        "shutter": "Rollladen"
+      }
+    }
+  },
+  "common": {
+    "default_channel_name": "Kanal"
+  }
 }

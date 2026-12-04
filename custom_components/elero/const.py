@@ -1,84 +1,44 @@
-"""Constants for the Nikobus integration."""
+"""Constants for the Elero integration."""
 
-from typing import Final
 from datetime import timedelta
-import serial
+from typing import Final
 
-from homeassistant.components.cover import (
-    CoverDeviceClass,
-    CoverEntityFeature,
-)
+import serialx
+from homeassistant.components.cover import CoverDeviceClass, CoverEntityFeature
 
-# =============================================================================
-# General
-# =============================================================================
-DOMAIN: Final[str] = "elero"
-BRAND: Final[str] = "elero GmbH"
-PRODUCT = "Transmitter Stick"
+DOMAIN: Final = "elero"
+BRAND: Final = "elero GmbH"
+PRODUCT: Final = "Transmitter Stick"
 
+BAUD_RATE: Final = 38400
+BYTE_SIZE: Final = 8
+PARITY: Final = serialx.Parity.NONE.value
+STOP_BITS: Final = serialx.StopBits.ONE.value
+COMMAND_TIMEOUT: Final = 5.0
 
-# =============================================================================
-# Serial Connection
-# =============================================================================
-BAUD_RATE: Final[int] = 38400
-BYTE_SIZE: Final[int] = serial.EIGHTBITS
-PARITY: Final[str] = serial.PARITY_NONE
-STOP_BITS: Final[int] = serial.STOPBITS_ONE
-SERIAL_TIMEOUT: Final[float] = 20
-COMMAND_TIMEOUT: Final[float] = 5
+REGULAR_INTERVAL: Final = timedelta(seconds=30)
+FAST_INTERVAL: Final = timedelta(seconds=2)
 
-# =============================================================================
-# Coordinator Update
-# =============================================================================
-REGULAR_INTERVAL = timedelta(seconds=30)
-FAST_INTERVAL = timedelta(seconds=2)
+ATTR_REQUEST_POSITION: Final = "request_position"
+ATTR_ELERO_STATUS: Final = "elero_status"
 
-# =============================================================================
-# Elero states that are exposed by HA Covers
-# =============================================================================
-STATE_INTERMEDIATE = "intermediate"
-STATE_STOPPED = "stopped"
-STATE_TILT_VENTILATION = "ventilation_tilt"
-STATE_UNDEFINED = "undefined"
+POSITION_CLOSED: Final = 0
+POSITION_TILT_VENTILATION: Final = 25
+POSITION_INTERMEDIATE: Final = 75
+POSITION_OPEN: Final = 100
 
-# =============================================================================
-# Custom Attributes
-# =============================================================================
-ATTR_REQUEST_POSITION = "request_position"
-
-# =============================================================================
-# Elero Supported Positions
-# =============================================================================
-POSITION_CLOSED = 0
-POSITION_INTERMEDIATE = 75
-POSITION_OPEN = 100
-POSITION_TILT_VENTILATION = 25
-POSITION_UNDEFINED = 50
-
-
-# =============================================================================
-# Elero Supported Positions
-# =============================================================================
-CONF_SERIAL_NUMBER: Final = "serial_number"
 CONF_BAUD_RATE: Final = "baud_rate"
 CONF_BYTE_SIZE: Final = "byte_size"
 CONF_PARITY: Final = "parity"
 CONF_STOP_BITS: Final = "stop_bits"
 
-# =============================================================================
-# Elero Supported Device Classes
-# =============================================================================
-ELERO_COVER_DEVICE_CLASSES: dict[str, CoverDeviceClass] = {
+ELERO_COVER_DEVICE_CLASSES: Final = {
     "blind": CoverDeviceClass.BLIND,
     "shade": CoverDeviceClass.SHADE,
     "shutter": CoverDeviceClass.SHUTTER,
 }
 
-# =============================================================================
-# Elero Supported Features
-# =============================================================================
-# Supported features.
-SUPPORTED_FEATURES = {
+SUPPORTED_FEATURES: Final = {
     "up": CoverEntityFeature.OPEN,
     "down": CoverEntityFeature.CLOSE,
     "stop": CoverEntityFeature.STOP,

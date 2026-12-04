@@ -1,22 +1,20 @@
 {
-    "domain": "elero",
-    "version": "1.0.0",
-    "name": "Elero",
-    "documentation": "https://github.com/W00D00/home-assistant-elero-async",
-    "dependencies": [],
-    "requirements": [
-        "pyserial>=3.4"
-    ],
-    "codeowners": [
-        "@W00D00"
-    ],
-    "config_flow": true,
-    "iot_class": "local_polling",
-    "usb": [
-        {
-            "vid": "0403",
-            "pid": "6001",
-            "manufacturer": "*elero*"
-        }
-    ]
+  "domain": "elero",
+  "name": "Elero",
+  "version": "1.1.0",
+  "codeowners": ["@W00D00", "@markoberholzer-es"],
+  "config_flow": true,
+  "documentation": "https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async/issues",
+  "loggers": ["serialx"],
+  "requirements": ["serialx==1.15.1"],
+  "usb": [
+    {
+      "vid": "0403",
+      "pid": "6001",
+      "manufacturer": "*elero*"
+    }
+  ]
 }

@@ -1,323 +1,208 @@
-"""High-level wrapper for an Elero Centero USB Transmitter Stick.
+"""High-level asynchronous Elero transmitter interface."""
 
-This module provides :class:`EleroTransmitter`, a convenience class that
-coordinates a concrete connection (direct serial or ser2net TCP), an internal
-:class:`~custom_components.elero.command.command_queue.CommandQueue`, and the
-request/response flow for Elero ``Command`` objects.
-
-Key responsibilities
---------------------
-* Open/close the underlying transport asynchronously.
-* Queue commands with priorities and process them in the background.
-* Track and expose *learned channels* reported by the transmitter.
-* Provide simple APIs to send movement commands and request INFO/telemetry.
-
-Typical usage example::
-
-    tx = EleroTransmitter(serial_config=SerialConfig(...), timeout=2.0)
-    ok = await tx.async_open_serial()
-    if ok:
-        await tx.async_info(1, 2, 3)
-        await tx.async_change_request_command(1, CommandType.UP)
-        await tx.async_close()
-
-Only documentation is added—functional behavior is unchanged.
-"""
+from __future__ import annotations
 
 import asyncio
 import logging
 import time
 
-from serial.tools import list_ports
-from serial.tools.list_ports_common import ListPortInfo
+import serialx
 
-from custom_components.elero.command.command import Command
-from custom_components.elero.command.command_queue import CommandQueue
-from custom_components.elero.command.command_type import CommandType
-from custom_components.elero.connection.config import Ser2NetConfig, SerialConfig
-from custom_components.elero.connection.connection import Connection
-from custom_components.elero.connection.ser2net_connection import Ser2NetConnection
-from custom_components.elero.connection.serial_connection import SerialConnection
-from custom_components.elero.const import BRAND, PRODUCT
-from custom_components.elero.response.response import Response, ResponseStatus
-
+from ..command.command import Command, CommandResult
+from ..command.command_queue import CommandQueue, CommandQueueClosedError
+from ..command.command_type import CommandType
+from ..connection.config import Ser2NetConfig, SerialConfig
+from ..connection.connection import Connection, EleroConnectionError
+from ..connection.ser2net_connection import (
+    Ser2NetConnection,
+    Ser2NetConnectionError,
+)
+from ..connection.serial_connection import SerialConnection, SerialConnectionError
+from ..const import BRAND, COMMAND_TIMEOUT, PRODUCT
+from ..response.response import Response
+from ..response.response_status import ResponseStatus
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class EleroTransmitter:
-    """Representation of an Elero Centero USB Transmitter Stick.
-
-    This class abstracts away connection management (serial or ser2net),
-    command queuing, and response handling. It also maintains a mapping of
-    *learned channels*—channels that the transmitter reports as available—along
-    with the most recently observed :class:`ResponseStatus` for each channel.
-
-    Args:
-        serial_config: Serial port configuration. Provide either this or
-            ``ser2net_config``.
-        ser2net_config: TCP bridge configuration for ser2net/RFC2217. Provide
-            either this or ``serial_config``.
-        timeout: Optional per-operation timeout (seconds) used when sending
-            packets and waiting for responses.
-
-    Raises:
-        ValueError: If neither ``serial_config`` nor ``ser2net_config`` is
-            provided.
-    """
+    """Manage one connection, command queue, and learned-channel state."""
 
     def __init__(
         self,
         serial_config: SerialConfig | None = None,
         ser2net_config: Ser2NetConfig | None = None,
-        timeout: float | None = None,
+        timeout: float = COMMAND_TIMEOUT,
     ) -> None:
-        # Setup the serial connection to the transmitter.
+        if (serial_config is None) == (ser2net_config is None):
+            raise ValueError(
+                "Exactly one of serial_config or ser2net_config must be provided"
+            )
+        if timeout <= 0:
+            raise ValueError("timeout must be greater than zero")
+
         self._learned_channels: dict[int, ResponseStatus | None] = {}
-        self._serial_config = serial_config
-        self._ser2net_config = ser2net_config
-        self._serial_number: str = ""
+        self._serial_number = (
+            serial_config.serial_number
+            if serial_config is not None
+            else ser2net_config.serial_number  # type: ignore[union-attr]
+        )
         self._timeout = timeout
-
-        self._connection: Connection | None
-        if self._serial_config is not None:
-            self._connection = SerialConnection(serial_config=self._serial_config)
-            self._serial_number = self._serial_config.serial_number
-        elif self._ser2net_config is not None:
-            self._connection = Ser2NetConnection(ser2net_config=self._ser2net_config)
-            self._serial_number = self._ser2net_config.serial_number
-        else:
-            raise ValueError("Either serial_config or ser2net_config must be provided.")
-
+        self._connection: Connection = (
+            SerialConnection(serial_config)
+            if serial_config is not None
+            else Ser2NetConnection(ser2net_config)  # type: ignore[arg-type]
+        )
         self._command_queue = CommandQueue()
         self._command_queue.start(self._process_command_from_queue)
 
-    async def _process_command_from_queue(
-        self, command: Command
-    ) -> dict[int, ResponseStatus | None] | None:
-        """Adapter used by the background queue to process a single command.
-
-        This forwards to :meth:`__process_command`, which performs the transport
-        I/O and updates learned channel state.
-
-        Args:
-            command: The command dequeued by :class:`CommandQueue`.
-
-        Returns:
-            dict[int, ResponseStatus | None] | None: The current learned-channel
-            mapping after processing, or ``None`` if the connection is missing.
-        """
-        return await self.__process_command(command)
+    async def _process_command_from_queue(self, command: Command) -> CommandResult:
+        """Process one queued command."""
+        try:
+            return await self._process_command(command)
+        except EleroConnectionError as err:
+            raise TransmitterConnectionError(str(err)) from err
 
     async def async_open_serial(self) -> bool:
-        """Initialize the underlying connection.
+        """Open the transport within the configured timeout."""
+        try:
+            await asyncio.wait_for(
+                self._connection.open_connection(), timeout=self._timeout
+            )
+        except asyncio.CancelledError:
+            raise
+        except (
+            OSError,
+            TimeoutError,
+            SerialConnectionError,
+            Ser2NetConnectionError,
+        ) as err:
+            raise TransmitterConnectionError(
+                f"Failed to open Elero transmitter {self._serial_number}"
+            ) from err
 
-        Returns ``True`` if the transport is open at the end of the call. A
-        short delay is added after opening to allow the transport to settle.
-
-        Returns:
-            bool: ``True`` if open, otherwise ``False``.
-        """
-        if not self._connection:
-            return False
-        await self._connection.open_connection()
         if self._connection.is_open():
-            # Small settle right after transport is up
-            await asyncio.sleep(0.10)
+            await asyncio.sleep(0.1)
         return self._connection.is_open()
 
-    async def _async_close_serial(self) -> None:
-        """Close the underlying transport if it is currently open."""
-        if not self._connection:
-            return None
-        if self._connection.is_open():
-            await self._connection.close()
-
     async def async_close(self) -> None:
-        """Close the transmitter: stop the queue and close the transport."""
+        """Stop queued work and close the transport."""
         await self._command_queue.close()
-        await self._async_close_serial()
+        await self._connection.close()
 
     def get_transmitter_state(self) -> bool:
-        """Return ``True`` if a connection exists and is currently open."""
-        return True if (self._connection and self._connection.is_open()) else False
+        """Return whether the transport is open."""
+        return self._connection.is_open()
 
     def get_serial_number(self) -> str:
-        """Return the transmitter's serial number (from configuration)."""
+        """Return the configured transmitter identifier."""
         return self._serial_number
 
+    async def _await_command(self, command: Command) -> CommandResult:
+        """Await a command and translate queue shutdown into a connection error."""
+        try:
+            return await command.get_future()
+        except CommandQueueClosedError as err:
+            raise TransmitterConnectionError("Elero command queue was closed") from err
+
     async def async_check(self) -> int:
-        """Query the transmitter for learned channels via ``CHECK``.
-
-        Enqueues a high-priority :data:`CommandType.CHECK` command and waits for
-        the queue to process it, which updates the internal learned-channel map.
-
-        Returns:
-            int: The number of learned channels reported by the transmitter.
-        """
-        cmd = Command(CommandType.CHECK, 0, priority=Command.FAST_INFO_PRIORITY)
-        self._command_queue.add_command(cmd)
-        await cmd.get_future()
-        # return the number of learned channels
+        """Discover learned channels."""
+        command = Command(
+            CommandType.CHECK,
+            priority=Command.FAST_INFO_PRIORITY,
+        )
+        self._command_queue.add_command(command)
+        await self._await_command(command)
         return len(self._learned_channels)
 
-    def __set_learned_channels(self, channels: list[int]) -> None:
-        """Replace the learned-channel set while preserving prior entries.
-
-        Any newly reported channel IDs are added; channels no longer present are
-        removed. Existing per-channel status values are retained when possible.
-
-        Args:
-            channels: List of 1-based channel IDs learned from the transmitter.
-        """
-        for ch in channels:
-            if ch not in self._learned_channels:
-                self._learned_channels[ch] = None
-        # Optionally, remove channels that are no longer present
-        for ch in list(self._learned_channels.keys()):
-            if ch not in channels:
-                del self._learned_channels[ch]
-        chs = " ".join(map(str, list(self._learned_channels.keys())))
+    def _set_learned_channels(self, channels: list[int]) -> None:
+        """Replace learned channels while preserving existing statuses."""
+        channel_set = set(channels)
+        self._learned_channels = {
+            channel: self._learned_channels.get(channel)
+            for channel in sorted(channel_set)
+        }
         _LOGGER.debug(
-            "The taught channels on the '%s' transmitter are '%s'.",
+            "Taught channels on transmitter %s: %s",
             self._serial_number,
-            chs,
+            ", ".join(map(str, self._learned_channels)),
         )
 
     def get_learned_channels(self) -> list[int]:
-        """Return the current list of learned (taught) channel IDs."""
-        return list(self._learned_channels.keys())
+        """Return a snapshot of learned channel IDs."""
+        return list(self._learned_channels)
 
     async def async_change_request_command(
         self, channel: int, command_type: CommandType
-    ) -> dict[int, ResponseStatus | None] | None:
-        """Send a movement command for a single channel.
+    ) -> CommandResult:
+        """Send one movement command."""
+        priority = (
+            Command.COMMAND_STOP_PRIORITY
+            if command_type == CommandType.STOP
+            else Command.COMMAND_PRIORITY
+        )
+        command = Command(command_type, int(channel), priority=priority)
+        self._command_queue.add_command(command)
+        return await self._await_command(command)
 
-        Args:
-            channel: 1-based channel identifier to control.
-            command_type: The desired action (e.g., ``UP``, ``DOWN``, ``STOP``).
+    async def async_info(self, *channel_ids: int) -> CommandResult:
+        """Request status for one or more channels."""
+        command = Command(
+            CommandType.INFO,
+            *channel_ids,
+            priority=Command.INFO_PRIORITY,
+        )
+        self._command_queue.add_command(command)
+        return await self._await_command(command)
 
-        Returns:
-            dict[int, ResponseStatus | None] | None: The updated learned-channel
-            mapping once the command has been processed, or ``None`` on error.
-        """
-        cmd = Command(command_type, int(channel), priority=Command.COMMAND_PRIORITY)
-        self._command_queue.add_command(cmd)
-        return await cmd.get_future()
-
-    async def async_info(
-        self, *channel_ids: int
-    ) -> dict[int, ResponseStatus | None] | None:
-        """Request INFO status for one or more channels.
-
-        The queue deduplicates INFO requests per channel set, so scheduling many
-        INFO commands quickly will keep only the latest for a given set.
-
-        Args:
-            *channel_ids: One or more 1-based channel identifiers.
-
-        Returns:
-            dict[int, ResponseStatus | None] | None: The updated learned-channel
-            mapping after processing, or ``None`` on error.
-        """
-        cmd = Command(CommandType.INFO, *channel_ids, priority=Command.INFO_PRIORITY)
-        self._command_queue.add_command(cmd)
-        return await cmd.get_future()
-
-    async def __process_command(
-        self, command: Command
-    ) -> dict[int, ResponseStatus | None] | None:
-        """Send a command packet, handle the response, and update state.
-
-        This method converts the command into a packet, sends it via the active
-        :class:`Connection`, and analyzes the time-to-response. For long
-        durations (close to the response timeout) a warning is logged. The
-        internal learned-channel map is updated based on the response.
-
-        Args:
-            command: The command to process.
-
-        Returns:
-            dict[int, ResponseStatus | None] | None: The learned-channel mapping
-            after processing, or ``None`` if no connection is configured.
-        """
-        if not self._connection:
-            return None
+    async def _process_command(self, command: Command) -> CommandResult:
+        """Send a packet and update the learned-channel snapshot."""
+        if not self._connection.is_open():
+            raise TransmitterConnectionError("Elero transmitter is not connected")
 
         packet = command.get_package()
-        start = time.monotonic()
-        rsp = await self._connection.send_packet(packet, self._timeout)
-        duration = time.monotonic() - start
+        started = time.monotonic()
+        response = await self._connection.send_packet(packet, self._timeout)
+        duration = time.monotonic() - started
 
-        if duration > (0.8 * packet.get_response_timeout()):
+        if duration > 0.8 * self._timeout:
             _LOGGER.warning(
-                "Slow response for channels %s on transmitter %s. %.1f seconds.",
+                "Slow response for channels %s on transmitter %s: %.1f seconds",
                 command.get_channel_ids(),
                 self._serial_number,
                 duration,
             )
-        _LOGGER.debug(
-            "Response received in %.1f seconds for channels: %s",
-            duration,
-            command.get_channel_ids(),
-        )
 
-        if rsp is not None:
-            channels = rsp.get_channel_ids()
-            if command.get_command_type() == CommandType.CHECK:
-                self.__set_learned_channels(channels)
-            else:
-                self.__process_response(rsp)
+        if command.get_command_type() == CommandType.CHECK:
+            self._set_learned_channels(response.get_channel_ids())
         else:
-            _LOGGER.debug(
-                "No response received for command '%s' on transmitter '%s'",
-                command.get_command_type(),
-                self._serial_number,
-            )
-        return self._learned_channels
+            self._process_response(response)
+        return dict(self._learned_channels)
 
-    def __process_response(self, resp: Response):
-        """Update per-channel status cache from a device response."""
-        for ch in resp.get_channel_ids():
-            self._learned_channels[ch] = (
-                resp.get_status() if ch in self._learned_channels else None
-            )
+    def _process_response(self, response: Response) -> None:
+        """Apply a response status to already learned channels."""
+        for channel in response.get_channel_ids():
+            if channel in self._learned_channels:
+                self._learned_channels[channel] = response.get_status()
 
     @staticmethod
-    async def async_get_serial_devices(hass) -> dict[str, ListPortInfo]:
-        """Return a mapping of available serial devices without blocking the loop.
-
-        This offloads :meth:`get_serial_devices` to the executor using the
-        provided Home Assistant ``hass`` instance.
-
-        Args:
-            hass: Home Assistant instance used to schedule executor work.
-
-        Returns:
-            dict[str, ListPortInfo]: Mapping of device path to port info.
-        """
+    async def async_get_serial_devices(
+        hass,
+    ) -> dict[str, serialx.SerialPortInfo]:
+        """Discover local serial devices without blocking the event loop."""
         return await hass.async_add_executor_job(EleroTransmitter.get_serial_devices)
 
     @staticmethod
-    def get_serial_devices() -> dict[str, ListPortInfo]:
-        """Return available Elero serial devices discovered on the host.
-
-        Filters :func:`serial.tools.list_ports.comports` results to only include
-        devices matching :data:`custom_components.elero.const.BRAND` and
-        :data:`custom_components.elero.const.PRODUCT`, with a non-empty serial
-        number.
-
-        Returns:
-            dict[str, ListPortInfo]: Mapping of device path to ``ListPortInfo``.
-        """
+    def get_serial_devices() -> dict[str, serialx.SerialPortInfo]:
+        """Return connected Elero transmitter sticks keyed by device path."""
         return {
-            cp.device: cp
-            for cp in list_ports.comports(include_links=True)
-            if cp.manufacturer == BRAND and cp.product == PRODUCT and cp.serial_number
+            port.device: port
+            for port in serialx.list_serial_ports()
+            if port.manufacturer == BRAND
+            and port.product == PRODUCT
+            and port.serial_number
         }
 
 
 class TransmitterConnectionError(Exception):
-    """Exception raised for transmitter connection errors."""
-
-    pass
+    """Raised when transmitter communication fails."""

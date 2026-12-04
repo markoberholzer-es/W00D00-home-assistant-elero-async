@@ -1,103 +1,87 @@
 {
-    "entity": {
-        "cover": {
-            "elero": {
-                "name": {
-                    "channel": "Canal"
-                },
-                "state": {
-                    "intermediate": "Position intermédiaire",
-                    "stopped": "Arrêté",
-                    "ventilation_tilt": "Aération/Basculer",
-                    "undefined": "Inconnu"
-                }
-            }
-        }
+  "config": {
+    "flow_title": "{model} ({serial})",
+    "abort": {
+      "already_configured": "Cet émetteur est déjà configuré.",
+      "no_channels": "L'émetteur n'a aucun canal appris.",
+      "unknown": "La configuration n'a pas pu continuer."
     },
-    "config": {
-        "flow_title": "{model} ({serial})",
-        "abort": {
-            "already_configured": "Cet émetteur est déjà configuré."
-        },
-        "error": {
-            "connection_error": "Erreur de connexion. Assurez-vous que l'appareil est branché et que les paramètres sont corrects.",
-            "address_exists": "Un émetteur avec cette adresse existe déjà.",
-            "unknown": "Erreur inconnue."
-        },
-        "step": {
-            "user": {
-                "title": "Configuration de l'émetteur Elero",
-                "description": "Configurez votre émetteur Elero.",
-                "data": {
-                    "name": "Nom de l'émetteur",
-                    "address": "Adresse de l'émetteur",
-                    "timeout": "Délai d'attente (s)",
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Bits de données",
-                    "parity": "Parité",
-                    "stop_bits": "Bits d'arrêt"
-                }
-            },
-            "channels": {
-                "title": "Configurer le canal {channel}",
-                "data": {
-                    "name": "Canal",
-                    "device_class": "Classe d'appareil",
-                    "supported_features": "Fonctionnalités prises en charge"
-                }
-            },
-            "usb_confirm": {
-                "title": "Configuration de l'émetteur Elero",
-                "description": "Configurez votre émetteur Elero (appareil : {serial}).",
-                "connection_error": "Erreur de connexion. Assurez-vous que l'appareil est branché et que les paramètres sont corrects.",
-                "data": {
-                    "name": "Nom de l'émetteur",
-                    "address": "Adresse de l'émetteur",
-                    "timeout": "Délai d'attente (s)",
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Bits de données",
-                    "parity": "Parité",
-                    "stop_bits": "Bits d'arrêt"
-                }
-            }
-        }
+    "error": {
+      "connection_error": "Impossible de communiquer avec l'émetteur. Vérifiez l'adresse et les paramètres de communication.",
+      "address_exists": "Un émetteur avec cette adresse existe déjà.",
+      "no_channels": "L'émetteur répond mais ne possède aucun canal appris. Apprenez au moins un récepteur puis réessayez."
     },
-    "options": {
-        "step": {
-            "init": {
-                "title": "Configuration série",
-                "data": {
-                    "baud_rate": "Baudrate",
-                    "byte_size": "Bits de données",
-                    "parity": "Parité",
-                    "stop_bits": "Bits d'arrêt",
-                    "timeout": "Délai d'attente (secondes)"
-                }
-            }
+    "step": {
+      "user": {
+        "title": "Configuration de l'émetteur Elero",
+        "description": "Sélectionnez un périphérique série local ou saisissez un point d'accès TCP tel que tcp://192.168.1.10:20109.",
+        "data": {
+          "name": "Nom de l'émetteur",
+          "address": "Adresse de l'émetteur",
+          "timeout": "Délai d'attente (secondes)",
+          "baud_rate": "Débit en bauds",
+          "byte_size": "Bits de données",
+          "parity": "Parité",
+          "stop_bits": "Bits d'arrêt"
         }
-    },
-    "selector": {
-        "supported_features": {
-            "options": {
-                "close_tilt": "Fermer l'inclinaison",
-                "down": "Descendre",
-                "open_tilt": "Ouvrir l'inclinaison",
-                "set_position": "Définir la position",
-                "set_tilt_position": "Définir la position d'inclinaison",
-                "stop_tilt": "Arrêter l'inclinaison",
-                "stop": "Arrêter",
-                "up": "Monter"
-            }
-        },
-        "device_class": {
-            "options": {
-                "blind": "Store vénitien",
-                "shade": "Store",
-                "shutter": "Volet roulant"
-            }
+      },
+      "channels": {
+        "title": "Configurer le canal {channel}",
+        "data": {
+          "name": "Nom du canal",
+          "device_class": "Classe d'appareil",
+          "supported_features": "Fonctionnalités prises en charge"
         }
-    },
-    "common": {
-        "default_channel_name": "Canal"
+      },
+      "usb_confirm": {
+        "title": "Configuration de l'émetteur Elero",
+        "description": "Configurez votre émetteur Elero (appareil : {serial}).",
+        "data": {
+          "name": "Nom de l'émetteur",
+          "address": "Adresse de l'émetteur",
+          "timeout": "Délai d'attente (secondes)",
+          "baud_rate": "Débit en bauds",
+          "byte_size": "Bits de données",
+          "parity": "Parité",
+          "stop_bits": "Bits d'arrêt"
+        }
+      }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options Elero",
+        "description": "Modifiez les paramètres de communication. L'enregistrement recharge l'intégration.",
+        "data": {
+          "baud_rate": "Débit en bauds",
+          "byte_size": "Bits de données",
+          "parity": "Parité",
+          "stop_bits": "Bits d'arrêt",
+          "timeout": "Délai de commande (secondes)"
+        }
+      }
+    }
+  },
+  "selector": {
+    "supported_features": {
+      "options": {
+        "close_tilt": "Position d'aération",
+        "down": "Fermer",
+        "open_tilt": "Position intermédiaire",
+        "stop": "Arrêter",
+        "up": "Ouvrir"
+      }
+    },
+    "device_class": {
+      "options": {
+        "blind": "Store vénitien",
+        "shade": "Store",
+        "shutter": "Volet roulant"
+      }
+    }
+  },
+  "common": {
+    "default_channel_name": "Canal"
+  }
 }

@@ -1,0 +1,165 @@
+"""Tests for coordinator polling, commands, and reconnect behavior."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import pytest
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
+from custom_components.elero.command.command_type import CommandType
+from custom_components.elero.const import FAST_INTERVAL, REGULAR_INTERVAL
+from custom_components.elero.coordinator import EleroDataUpdateCoordinator
+from custom_components.elero.response.response_status import ResponseStatus
+from custom_components.elero.transmitter.transmitter import TransmitterConnectionError
+
+
+@dataclass
+class FakeEntry:
+    unique_id: str = "SERIAL"
+    entry_id: str = "entry"
+    data: dict = field(
+        default_factory=lambda: {
+            "address": "/dev/ttyUSB0",
+            "timeout": 1.0,
+            "baud_rate": 38400,
+            "byte_size": 8,
+            "parity": "N",
+            "stop_bits": 1.0,
+        }
+    )
+    options: dict = field(default_factory=dict)
+
+
+class FakeTransmitter:
+    def __init__(
+        self,
+        statuses: dict[int, ResponseStatus],
+        *,
+        fail_info: bool = False,
+    ) -> None:
+        self.statuses = statuses
+        self.fail_info = fail_info
+        self.info_calls: list[int] = []
+        self.command_calls: list[tuple[int, CommandType]] = []
+        self.closed = False
+        self.opened = False
+
+    async def async_open_serial(self) -> bool:
+        self.opened = True
+        return True
+
+    async def async_check(self) -> int:
+        return len(self.statuses)
+
+    async def async_close(self) -> None:
+        self.closed = True
+
+    def get_serial_number(self) -> str:
+        return "SERIAL"
+
+    def get_learned_channels(self) -> list[int]:
+        return list(self.statuses)
+
+    async def async_info(self, channel: int):
+        self.info_calls.append(channel)
+        if self.fail_info:
+            raise TransmitterConnectionError("link lost")
+        return dict(self.statuses)
+
+    async def async_change_request_command(
+        self, channel: int, command_type: CommandType
+    ):
+        self.command_calls.append((channel, command_type))
+        if self.fail_info:
+            raise TransmitterConnectionError("link lost")
+        return dict(self.statuses)
+
+
+def _coordinator() -> EleroDataUpdateCoordinator:
+    return EleroDataUpdateCoordinator(object(), FakeEntry())
+
+
+async def test_full_poll_updates_all_channels() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter({1: ResponseStatus.TOP, 2: ResponseStatus.BOTTOM})
+    coordinator.transmitter = transmitter
+
+    data = await coordinator._async_update_data()
+
+    assert transmitter.info_calls == [1, 2]
+    assert data["SERIAL_1"].cover_position == 100
+    assert data["SERIAL_2"].cover_position == 0
+    assert coordinator.update_interval == REGULAR_INTERVAL
+
+
+async def test_moving_channel_enables_fast_polling() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {1: ResponseStatus.MOVING_UP, 2: ResponseStatus.BOTTOM}
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator._async_update_data()
+    assert coordinator.update_interval == FAST_INTERVAL
+
+    transmitter.info_calls.clear()
+    transmitter.statuses[1] = ResponseStatus.TOP
+    await coordinator._async_update_data()
+    assert transmitter.info_calls == [1]
+    assert coordinator.update_interval == REGULAR_INTERVAL
+
+
+async def test_entity_command_uses_active_transmitter() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter({1: ResponseStatus.TOP})
+    coordinator.transmitter = transmitter
+
+    await coordinator.async_send_command(1, CommandType.DOWN)
+    assert transmitter.command_calls == [(1, CommandType.DOWN)]
+
+
+async def test_failed_poll_reconnects_once(monkeypatch) -> None:
+    coordinator = _coordinator()
+    failed = FakeTransmitter({1: ResponseStatus.TOP}, fail_info=True)
+    replacement = FakeTransmitter({1: ResponseStatus.BOTTOM})
+    coordinator.transmitter = failed
+    monkeypatch.setattr(coordinator, "_create_transmitter", lambda: replacement)
+
+    data = await coordinator._async_update_data()
+
+    assert failed.closed
+    assert replacement.opened
+    assert coordinator.transmitter is replacement
+    assert data["SERIAL_1"].cover_position == 0
+
+
+async def test_second_poll_failure_becomes_update_failed(monkeypatch) -> None:
+    coordinator = _coordinator()
+    failed = FakeTransmitter({1: ResponseStatus.TOP}, fail_info=True)
+    replacement = FakeTransmitter({1: ResponseStatus.TOP}, fail_info=True)
+    coordinator.transmitter = failed
+    monkeypatch.setattr(coordinator, "_create_transmitter", lambda: replacement)
+
+    with pytest.raises(UpdateFailed, match="Unable to update"):
+        await coordinator._async_update_data()
+
+
+async def test_empty_channel_list_fails_update(monkeypatch) -> None:
+    coordinator = _coordinator()
+    coordinator.transmitter = FakeTransmitter({})
+    monkeypatch.setattr(coordinator, "_create_transmitter", lambda: FakeTransmitter({}))
+
+    with pytest.raises(UpdateFailed, match="no learned channels"):
+        await coordinator._async_update_data()
+
+
+async def test_missing_parity_uses_serialx_compatible_default() -> None:
+    entry = FakeEntry()
+    entry.data.pop("parity")
+    coordinator = EleroDataUpdateCoordinator(object(), entry)
+
+    transmitter = coordinator._create_transmitter()
+    serial_config = transmitter._connection._serial_config
+    assert serial_config.parity == "N"
+    await transmitter.async_close()

@@ -1,306 +1,251 @@
-"""
-Elero Data Update Coordinator for Home Assistant
-"""
+"""Home Assistant data coordinator for Elero transmitters."""
+
+from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+import time
+from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from homeassistant.util.dt import now
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS, CONF_TIMEOUT
-from custom_components.elero.command.command_queue import CommandQueue
-from custom_components.elero.const import (
-    FAST_INTERVAL,
-    REGULAR_INTERVAL,
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+
+from .command.command_type import CommandType
+from .connection.config import Ser2NetConfig, SerialConfig
+from .connection.ser2net_connection import Ser2NetConnection
+from .const import (
+    BAUD_RATE,
+    BYTE_SIZE,
+    COMMAND_TIMEOUT,
     CONF_BAUD_RATE,
     CONF_BYTE_SIZE,
-    CONF_STOP_BITS,
     CONF_PARITY,
+    CONF_STOP_BITS,
+    FAST_INTERVAL,
+    PARITY,
+    REGULAR_INTERVAL,
+    STOP_BITS,
 )
-from custom_components.elero.cover_state import CoverStateData
-from custom_components.elero.response.response_status import ResponseStatus
-from custom_components.elero.transmitter.transmitter import (
-    EleroTransmitter,
-    TransmitterConnectionError,
-)
-from custom_components.elero.connection.ser2net_connection import Ser2NetConnection
-from custom_components.elero.connection.config import Ser2NetConfig, SerialConfig
+from .cover_state import CoverStateData
+from .response.response_status import ResponseStatus
+from .transmitter.transmitter import EleroTransmitter, TransmitterConnectionError
 
 _LOGGER = logging.getLogger(__name__)
+_ResultT = TypeVar("_ResultT")
+_MOVING_STATUSES = {
+    ResponseStatus.START_MOVE_UP,
+    ResponseStatus.START_MOVE_DOWN,
+    ResponseStatus.MOVING_UP,
+    ResponseStatus.MOVING_DOWN,
+}
 
 
 class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]]):
-    """Coordinator for managing Elero transmitter data and periodic updates.
+    """Own the transmitter lifecycle and expose channel state to entities."""
 
-    Handles connection management, polling intervals, and state caching for all Elero covers.
-    """
-
-    """Elero Data Update Coordinator."""
-
-    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry):
-        """Initialize the Elero Data Update Coordinator.
-
-        Sets up configuration, connection parameters, and initializes the command queue and data cache.
-
-        Args:
-            hass (HomeAssistant): The Home Assistant instance.
-            config_entry (ConfigEntry): The configuration entry for this integration.
-        """
-        self.hass = hass
-        self._config_entry = config_entry
+    def __init__(self, hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+        self.config_entry = config_entry
         self.unique_id = config_entry.unique_id or config_entry.entry_id
-        self._address: str = self._config_entry.options.get(
-            CONF_ADDRESS, self._config_entry.data.get(CONF_ADDRESS)
-        )
-        self._timeout: int = self._config_entry.options.get(
-            CONF_TIMEOUT, self._config_entry.data.get(CONF_TIMEOUT)
-        )
-        self._baud_rate: int = self._config_entry.options.get(
-            CONF_BAUD_RATE, self._config_entry.data.get(CONF_BAUD_RATE)
-        )
-        self._byte_size: int = self._config_entry.options.get(
-            CONF_BYTE_SIZE, self._config_entry.data.get(CONF_BYTE_SIZE)
-        )
-        self._parity: str = self._config_entry.options.get(
-            CONF_PARITY, self._config_entry.data.get(CONF_PARITY)
-        )
-        self._stop_bits: int = self._config_entry.options.get(
-            CONF_STOP_BITS, self._config_entry.data.get(CONF_STOP_BITS)
-        )
         self.transmitter: EleroTransmitter | None = None
-        self._command_queue = CommandQueue()
-        self._fast_channels: list[int] = []
+        self._lifecycle_lock = asyncio.Lock()
+        self._fast_channels: set[int] = set()
         self._data_cache: dict[str, CoverStateData] = {}
-        self._last_full_update: datetime | None = None
+        self._last_full_update: float | None = None
 
         super().__init__(
-            self.hass,
+            hass,
             _LOGGER,
             name="Elero",
             update_method=self._async_update_data,
             update_interval=REGULAR_INTERVAL,
+            config_entry=config_entry,
+        )
+
+    def _option(self, key: str, default):
+        """Return an option, falling back to config-entry data and a default."""
+        return self.config_entry.options.get(
+            key, self.config_entry.data.get(key, default)
+        )
+
+    def _create_transmitter(self) -> EleroTransmitter:
+        """Build a transmitter from the current config-entry values."""
+        address = str(self._option(CONF_ADDRESS, "")).strip()
+        timeout = float(self._option(CONF_TIMEOUT, COMMAND_TIMEOUT))
+
+        if Ser2NetConnection.is_valid_url(address):
+            return EleroTransmitter(
+                ser2net_config=Ser2NetConfig(
+                    address=address,
+                    serial_number=self.unique_id,
+                ),
+                timeout=timeout,
+            )
+
+        if "://" in address:
+            raise TransmitterConnectionError(
+                "Only raw tcp:// Ser2Net URLs are supported"
+            )
+
+        return EleroTransmitter(
+            serial_config=SerialConfig(
+                device=address,
+                baudrate=int(self._option(CONF_BAUD_RATE, BAUD_RATE)),
+                bytesize=int(self._option(CONF_BYTE_SIZE, BYTE_SIZE)),
+                parity=str(self._option(CONF_PARITY, PARITY)),
+                stopbits=float(self._option(CONF_STOP_BITS, STOP_BITS)),
+                serial_number=self.unique_id,
+            ),
+            timeout=timeout,
         )
 
     async def connect(self) -> None:
-        """Connect to the Elero transmitter.
+        """Connect and discover channels."""
+        async with self._lifecycle_lock:
+            await self._replace_transmitter()
 
-        Establishes a connection to the Elero transmitter using either a serial or Ser2Net configuration.
-        Raises TransmitterConnectionError if the connection fails.
-        """
-        if Ser2NetConnection.is_valid_url(self._address):
-            ser2net_config = Ser2NetConfig(
-                address=self._address, serial_number=self.unique_id
-            )
-            transmitter = EleroTransmitter(
-                serial_config=None, ser2net_config=ser2net_config, timeout=self._timeout
-            )
-        else:
-            serial_config = SerialConfig(
-                device=self._address,
-                baudrate=self._baud_rate,
-                bytesize=self._byte_size,
-                parity=self._parity,
-                stopbits=self._stop_bits,
-                serial_number=self.unique_id,
-            )
-            transmitter = EleroTransmitter(
-                serial_config=serial_config, ser2net_config=None, timeout=self._timeout
-            )
+    async def _replace_transmitter(self) -> None:
+        """Replace the active transmitter, closing all partial resources."""
+        previous = self.transmitter
+        self.transmitter = None
+        if previous is not None:
+            await previous.async_close()
 
-        is_connected = await transmitter.async_open_serial()
+        transmitter = self._create_transmitter()
+        try:
+            if not await transmitter.async_open_serial():
+                raise TransmitterConnectionError("Elero connection did not open")
+            if await transmitter.async_check() == 0:
+                raise TransmitterConnectionError(
+                    "The Elero transmitter has no learned channels"
+                )
+        except asyncio.CancelledError:
+            await transmitter.async_close()
+            raise
+        except Exception as err:
+            await transmitter.async_close()
+            if isinstance(err, TransmitterConnectionError):
+                raise
+            raise TransmitterConnectionError(
+                "Failed to initialize the Elero transmitter"
+            ) from err
 
-        if is_connected:
-            await transmitter.async_check()
-            self.transmitter = transmitter
-        else:
-            _LOGGER.error("Failed to connect to Elero transmitter")
-            raise TransmitterConnectionError("Failed to connect to Elero transmitter")
+        self.transmitter = transmitter
 
     async def disconnect(self) -> None:
-        """Disconnect from the Elero transmitter.
+        """Stop active operations and close the transmitter."""
+        async with self._lifecycle_lock:
+            transmitter = self.transmitter
+            self.transmitter = None
+            if transmitter is not None:
+                await transmitter.async_close()
 
-        Closes the connection to the transmitter and cleans up resources.
-        """
-        if not self.transmitter:
-            return None
+    def _require_transmitter(self) -> EleroTransmitter:
+        transmitter = self.transmitter
+        if transmitter is None:
+            raise TransmitterConnectionError("Elero transmitter is not connected")
+        return transmitter
 
-        await self.transmitter.async_close()
-        self.transmitter = None
+    async def _run_with_reconnect(
+        self,
+        operation: Callable[[EleroTransmitter], Awaitable[_ResultT]],
+    ) -> _ResultT:
+        """Run an operation and retry once with a fresh connection."""
+        async with self._lifecycle_lock:
+            transmitter = self._require_transmitter()
+        try:
+            return await operation(transmitter)
+        except TransmitterConnectionError:
+            async with self._lifecycle_lock:
+                if self.transmitter is transmitter:
+                    _LOGGER.warning("Elero communication failed; reconnecting once")
+                    await self._replace_transmitter()
+            return await operation(self._require_transmitter())
+
+    async def async_send_command(self, channel: int, command_type: CommandType) -> None:
+        """Send an entity command through the current transmitter."""
+        await self._run_with_reconnect(
+            lambda transmitter: transmitter.async_change_request_command(
+                channel, command_type
+            )
+        )
 
     async def _async_update_data(self) -> dict[str, CoverStateData]:
-        """Fetch the latest data from the Elero transmitter.
-
-        Queries the transmitter for the current state of all or fast channels, updates the data cache,
-        and manages polling intervals based on channel activity.
-
-        Returns:
-            dict[str, CoverStateData]: A mapping of channel identifiers to their current state data.
-
-        Raises:
-            UpdateFailed: If an error occurs while updating data from the transmitter.
-        """
-        if not self.transmitter:
-            return {}
-
+        """Fetch current channel data, reconnecting once on transport failure."""
         try:
-            data: dict[str, CoverStateData] = {}
-            serial_no = self.transmitter.get_serial_number()
-            channels = self.transmitter.get_learned_channels()
+            return await self._run_with_reconnect(self._fetch_data)
+        except asyncio.CancelledError:
+            raise
+        except (TransmitterConnectionError, OSError, TimeoutError) as err:
+            raise UpdateFailed(f"Unable to update Elero state: {err}") from err
 
-            should_fetch_all = (
-                self._last_full_update is None
-                or now() - self._last_full_update >= REGULAR_INTERVAL
-                or not self._fast_channels
-            )
+    async def _fetch_data(
+        self, transmitter: EleroTransmitter
+    ) -> dict[str, CoverStateData]:
+        """Fetch channels sequentially.
 
-            channels_to_fetch = channels if should_fetch_all else self._fast_channels
+        The transmitter stick handles only one request at a time.
+        """
+        serial_number = transmitter.get_serial_number()
+        learned_channels = transmitter.get_learned_channels()
+        now = time.monotonic()
+        fetch_all = (
+            self._last_full_update is None
+            or now - self._last_full_update >= REGULAR_INTERVAL.total_seconds()
+            or not self._fast_channels
+        )
+        channels = (
+            learned_channels
+            if fetch_all
+            else [
+                channel
+                for channel in learned_channels
+                if channel in self._fast_channels
+            ]
+        )
+        if not channels:
+            raise TransmitterConnectionError("No learned Elero channels available")
 
-            info_results = await asyncio.gather(
-                *(self.transmitter.async_info(channel) for channel in channels_to_fetch)
-            )
-
-            for channel, info_result in zip(channels_to_fetch, info_results):
-                channel_status = (
-                    info_result[channel] if info_result is not None else None
+        updates: dict[str, CoverStateData] = {}
+        statuses: dict[int, ResponseStatus] = {}
+        for channel in channels:
+            result = await transmitter.async_info(channel)
+            status = result.get(channel)
+            if status is None:
+                raise TransmitterConnectionError(
+                    f"No valid status returned for channel {channel}"
                 )
-                if not channel_status:
-                    continue
-                data[f"{serial_no}_{channel}"] = CoverStateData.get_for(channel_status)
+            statuses[channel] = status
+            updates[f"{serial_number}_{channel}"] = CoverStateData.get_for(status)
 
-            self._data_cache.update(data)
+        self._data_cache.update(updates)
+        moving_channels = {
+            channel
+            for channel, status in statuses.items()
+            if status in _MOVING_STATUSES
+        }
+        self._fast_channels.update(moving_channels)
+        self._fast_channels.difference_update(set(channels) - moving_channels)
+        self._update_interval_for_fast_channels()
 
-            # this is for safety if a channel is not removing itself from the fast channels
-            if not self._moving_channels(info_results):
-                for channel in self._fast_channels[:]:
-                    self.unregister_fast_channel(channel)
+        if fetch_all:
+            self._last_full_update = now
+        return dict(self._data_cache)
 
-            if should_fetch_all:
-                self._last_full_update = now()
+    def register_fast_channel(self, channel: int) -> None:
+        """Poll a channel rapidly while it is expected to move."""
+        self._fast_channels.add(channel)
+        self._update_interval_for_fast_channels()
 
-            return self._data_cache
+    def unregister_fast_channel(self, channel: int) -> None:
+        """Stop rapid polling for a channel."""
+        self._fast_channels.discard(channel)
+        self._update_interval_for_fast_channels()
 
-        except Exception as err:
-            raise UpdateFailed(f"Error updating Elero data: {err}") from err
-
-    def register_fast_channel(self, channel_nr: int) -> None:
-        """Register a channel for fast polling.
-
-        Adds the channel to the list of fast channels and switches the update interval to FAST_INTERVAL.
-
-        Args:
-            channel_nr (int): The channel number to register for fast polling.
-        """
-        if channel_nr not in self._fast_channels:
-            self._fast_channels.append(channel_nr)
-            _LOGGER.debug("Channel %s registered for fast polling", channel_nr)
-
-        if self._fast_channels:
-            self._register_fast_request()
-
-    def unregister_fast_channel(self, channel_nr: int) -> None:
-        """Unregister a channel from fast polling.
-
-        Removes the channel from the fast polling list and switches to regular polling if no fast channels remain.
-
-        Args:
-            channel_nr (int): The channel number to unregister from fast polling.
-        """
-        if channel_nr in self._fast_channels:
-            self._fast_channels.remove(channel_nr)
-            _LOGGER.debug("Channel %s removed from fast polling", channel_nr)
-
-        if not self._fast_channels:
-            self._register_regular_request()
-
-    def _register_fast_request(self) -> None:
-        """Switch the update interval to FAST_INTERVAL for rapid polling.
-
-        Called when at least one channel requires fast updates (e.g., while moving).
-        """
-        if self.update_interval != FAST_INTERVAL:
-            self.update_interval = FAST_INTERVAL
-            _LOGGER.debug("Fast update interval set.")
-
-    def _register_regular_request(self) -> None:
-        """Switch the update interval to REGULAR_INTERVAL for normal polling.
-
-        Called when no channels require fast updates.
-        """
-        if self.update_interval != REGULAR_INTERVAL:
-            self.update_interval = REGULAR_INTERVAL
-            _LOGGER.debug("Regular update interval set.")
-
-    def _moving_channels(
-        self, info_results: list[dict[int, ResponseStatus | None] | None]
-    ) -> list[int]:
-        """Check if any channel is currently moving.
-
-        Inspects the info results to determine which channels are in a moving state.
-
-        Args:
-            info_results (list): List of info result dicts from the transmitter.
-
-        Returns:
-            list[int]: List of channel IDs that are currently moving.
-        """
-        moving_channels: list[int] = []
-
-        for result in info_results:
-            if result is None:
-                continue
-            for channel_id, status in result.items():
-                if status in {
-                    ResponseStatus.START_MOVE_UP,
-                    ResponseStatus.START_MOVE_DOWN,
-                    ResponseStatus.MOVING_UP,
-                    ResponseStatus.MOVING_DOWN,
-                }:
-                    moving_channels.append(channel_id)
-
-        return moving_channels
-
-    async def async_config_entry_updated(self, entry: ConfigEntry) -> None:
-        """Handle config entry or options update.
-
-        Called when the user updates the integration's options in the Home Assistant UI.
-        Updates connection parameters and reconnects if necessary.
-
-        Args:
-            entry (ConfigEntry): The updated configuration entry.
-        """
-        # Reload or reinitialize as needed
-        new_baud_rate = entry.options.get(CONF_BAUD_RATE, self._baud_rate)
-        new_stop_bits = entry.options.get(CONF_STOP_BITS, self._stop_bits)
-        new_byte_size = entry.options.get(CONF_BYTE_SIZE, self._byte_size)
-        new_parity = entry.options.get(CONF_PARITY, self._parity)
-        new_timeout = entry.options.get(CONF_TIMEOUT, self._timeout)
-
-        baud_rate_changed = new_baud_rate != self._baud_rate
-        stop_bits_changed = new_stop_bits != self._stop_bits
-        byte_size_changed = new_byte_size != self._byte_size
-        parity_changed = new_parity != self._parity
-        timeout_changed = new_timeout != self._timeout
-        if (
-            baud_rate_changed
-            or stop_bits_changed
-            or byte_size_changed
-            or parity_changed
-            or timeout_changed
-        ):
-            self._baud_rate = new_baud_rate
-            self._stop_bits = new_stop_bits
-            self._byte_size = new_byte_size
-            self._parity = new_parity
-            self._timeout = new_timeout
-            _LOGGER.info("Elero connection settings updated via options.")
-
-            # Reconnect if the connection string has changed
-            await self.disconnect()
-            await self.connect()
-            # await self.async_request_refresh()
-
-            # Restart the coordinator to apply new settings
-            await self.async_refresh()
+    def _update_interval_for_fast_channels(self) -> None:
+        interval = FAST_INTERVAL if self._fast_channels else REGULAR_INTERVAL
+        if self.update_interval != interval:
+            self.update_interval = interval
+            _LOGGER.debug("Elero update interval changed to %s", interval)

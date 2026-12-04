@@ -1,0 +1,2 @@
+homeassistant==2026.11.3
+serialx==1.15.1
