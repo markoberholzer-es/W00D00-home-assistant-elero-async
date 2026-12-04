@@ -2,8 +2,6 @@
 
 from dataclasses import dataclass
 
-import serialx
-
 
 @dataclass(frozen=True, slots=True)
 class Config:
@@ -19,8 +17,8 @@ class SerialConfig(Config):
     device: str
     baudrate: int = 38400
     bytesize: int = 8
-    parity: serialx.Parity | str = serialx.Parity.NONE
-    stopbits: serialx.StopBits | float = serialx.StopBits.ONE
+    parity: str = "N"
+    stopbits: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)

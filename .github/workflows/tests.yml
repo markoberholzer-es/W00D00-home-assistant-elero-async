@@ -57,3 +57,4 @@ jobs:
           python -c "import custom_components.elero.config_flow"
           python -c "import custom_components.elero.coordinator"
           python -c "import custom_components.elero.cover"
+          python -c "from custom_components.elero.config_flow import build_data_schema, build_options_schema; build_data_schema([], '/dev/null')({}); build_options_schema({}, {})({})"

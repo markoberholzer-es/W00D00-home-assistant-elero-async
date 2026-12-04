@@ -154,7 +154,7 @@ async def test_empty_channel_list_fails_update(monkeypatch) -> None:
         await coordinator._async_update_data()
 
 
-async def test_missing_parity_uses_serialx_compatible_default() -> None:
+async def test_missing_parity_uses_backend_compatible_default() -> None:
     entry = FakeEntry()
     entry.data.pop("parity")
     coordinator = EleroDataUpdateCoordinator(object(), entry)

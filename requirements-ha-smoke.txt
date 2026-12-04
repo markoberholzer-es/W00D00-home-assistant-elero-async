@@ -1,2 +1,2 @@
-homeassistant==2026.11.3
-serialx==1.15.1
+homeassistant==2026.12.0
+pyserial-asyncio-fast==0.16
