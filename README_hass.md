@@ -19,7 +19,7 @@ At least one receiver must be learned by the transmitter before setup. The integ
 
 ## Installation
 
-Install the custom integration through HACS using:
+Install the custom integration through the Marketplace (Home Assistant 2026.11 or newer) or HACS (older versions) using:
 
 ```text
 https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async

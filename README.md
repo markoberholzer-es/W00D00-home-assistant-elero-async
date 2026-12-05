@@ -21,7 +21,13 @@ At least one Elero receiver must be learned by the Transmitter Stick before setu
 
 ## Installation
 
-### HACS
+### Marketplace (Home Assistant 2026.11 or newer)
+
+1. Open **Settings → Marketplace**.
+2. Add `https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async` as a custom repository (type: integration).
+3. Install **Elero** and restart Home Assistant.
+
+### HACS (Home Assistant 2026.10 or older)
 
 1. Open HACS.
 2. Add `https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async` as a custom integration repository.
