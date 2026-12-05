@@ -1,4 +1,4 @@
-"""STOP-preemptive asynchronous priority queue for Elero commands."""
+"""Control-first asynchronous priority queue for Elero commands."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ ProcessCommand = Callable[[Command], Awaitable[Any]]
 
 
 class CommandQueue:
-    """Process by priority and let STOP preempt an active response wait."""
+    """Process priorities while allowing user control to interrupt polling."""
 
     def __init__(self) -> None:
         self._queue: list[Command] = []
@@ -22,6 +22,7 @@ class CommandQueue:
         self._processing_task: asyncio.Task[None] | None = None
         self._active_command: Command | None = None
         self._active_process_task: asyncio.Task[Any] | None = None
+        self._active_preemptor: Command | None = None
         self._closed = False
 
     def start(self, process_func: ProcessCommand) -> None:
@@ -35,11 +36,12 @@ class CommandQueue:
             )
 
     def add_command(self, command: Command) -> None:
-        """Queue a command and let STOP preempt the active response wait."""
+        """Queue a command, prioritizing user control over background polling."""
         if self._closed:
             raise RuntimeError("Command queue is closed")
 
         if command.get_command_type() == CommandType.STOP:
+            self._supersede_pending_movements(command)
             existing_stop = self._find_matching_stop(command)
             if existing_stop is not None:
                 self._link_result(existing_stop, command)
@@ -51,13 +53,48 @@ class CommandQueue:
         active = self._active_command
         active_task = self._active_process_task
         if (
-            command.get_command_type() == CommandType.STOP
-            and active is not None
+            active is not None
             and active_task is not None
             and not active_task.done()
-            and command.get_priority() > active.get_priority()
+            and self._should_preempt_active(command, active)
         ):
+            self._active_preemptor = command
             active_task.cancel()
+
+    @staticmethod
+    def _should_preempt_active(command: Command, active: Command) -> bool:
+        """Return whether a command may safely interrupt the active request."""
+        if command.get_command_type() == CommandType.STOP:
+            return command.get_priority() > active.get_priority()
+
+        return (
+            command.get_priority() >= Command.COMMAND_PRIORITY
+            and active.get_command_type() == CommandType.INFO
+        )
+
+    def _supersede_pending_movements(self, stop: Command) -> None:
+        """Discard unsent movements that a later STOP makes obsolete."""
+        channel_ids = stop.get_channel_ids()
+        superseded = [
+            pending
+            for pending in self._queue
+            if pending.get_priority() == Command.COMMAND_PRIORITY
+            and pending.get_channel_ids() == channel_ids
+        ]
+        if not superseded:
+            return
+
+        self._queue = [pending for pending in self._queue if pending not in superseded]
+        heapq.heapify(self._queue)
+        for pending in superseded:
+            future = pending.get_future()
+            if not future.done():
+                future.set_exception(
+                    CommandPreemptedError(
+                        f"Command {pending.get_command_type().name} was "
+                        "superseded by a STOP command"
+                    )
+                )
 
     def _find_matching_stop(self, command: Command) -> Command | None:
         """Find an active or pending STOP for the same channel set."""
@@ -127,10 +164,16 @@ class CommandQueue:
                             )
                         raise
                     if not future.done():
+                        preemptor = self._active_preemptor
+                        preemptor_name = (
+                            preemptor.get_command_type().name
+                            if preemptor is not None
+                            else "higher-priority"
+                        )
                         future.set_exception(
                             CommandPreemptedError(
                                 f"Command {command.get_command_type().name} was "
-                                "preempted by a STOP command"
+                                f"preempted by a {preemptor_name} command"
                             )
                         )
                 except Exception as err:  # Forward protocol errors to the caller.
@@ -142,6 +185,7 @@ class CommandQueue:
                 finally:
                     self._active_process_task = None
                     self._active_command = None
+                    self._active_preemptor = None
         finally:
             active = self._active_command
             if active is not None and not active.get_future().done():
@@ -175,7 +219,7 @@ class CommandQueue:
 
 
 class CommandPreemptedError(Exception):
-    """Raised when a STOP command interrupts an active response wait."""
+    """Raised when a queued or active command is superseded."""
 
 
 class CommandQueueClosedError(Exception):

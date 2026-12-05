@@ -149,14 +149,8 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         await self._async_send_command(CommandType.VENTILATION)
 
     async def _async_send_command(self, command_type: CommandType) -> None:
-        """Send a command and refresh coordinator state."""
+        """Send a command without blocking on background polling."""
         await self.coordinator.async_send_command(self._channel, command_type)
-
-        if command_type == CommandType.STOP:
-            self.coordinator.unregister_fast_channel(self._channel)
-        else:
-            self.coordinator.register_fast_channel(self._channel)
-        await self.coordinator.async_request_refresh()
 
     def _data_key(self) -> str:
         return f"{self._serial_number}_{self._channel}"
