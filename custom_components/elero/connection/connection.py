@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from abc import ABC, abstractmethod
 
 from ..command.command_packet import CommandPacket
@@ -35,6 +36,7 @@ class Connection(ABC):
         self._lock = asyncio.Lock()
         self._read_buffer = bytearray()
         self._has_abandoned_response = False
+        self._ambiguous_response_until = 0.0
 
     @property
     def reader(self) -> asyncio.StreamReader | None:
@@ -61,6 +63,7 @@ class Connection(ABC):
         self._reader = None
         self._read_buffer.clear()
         self._has_abandoned_response = False
+        self._ambiguous_response_until = 0.0
         if writer is None:
             return
 
@@ -102,7 +105,7 @@ class Connection(ABC):
             try:
                 await self._send(packet, effective_timeout)
             except asyncio.CancelledError:
-                self._has_abandoned_response = True
+                self._mark_response_abandoned(time.monotonic() + effective_timeout)
                 raise
             except EleroConnectionError:
                 await self.close()
@@ -113,16 +116,19 @@ class Connection(ABC):
                     f"Writing to {self._port_name} failed"
                 ) from err
 
+            response_deadline = time.monotonic() + effective_timeout
             try:
                 response = await asyncio.wait_for(
                     self._read_matching_response(packet),
                     timeout=effective_timeout,
                 )
             except asyncio.CancelledError:
-                self._has_abandoned_response = True
+                self._mark_response_abandoned(response_deadline)
                 raise
             except TimeoutError as err:
-                self._has_abandoned_response = True
+                self._mark_response_abandoned(
+                    time.monotonic() + _PREEMPTION_QUIET_PERIOD
+                )
                 raise EleroResponseTimeoutError(
                     f"No Elero response for packet {packet} after "
                     f"{effective_timeout:g}s"
@@ -141,6 +147,13 @@ class Connection(ABC):
 
             _LOGGER.debug("Stick answered %s for packet %s", response, packet)
             return response
+
+    def _mark_response_abandoned(self, ambiguous_until: float) -> None:
+        """Remember that a late response can no longer be attributed safely."""
+        self._has_abandoned_response = True
+        self._ambiguous_response_until = max(
+            self._ambiguous_response_until, ambiguous_until
+        )
 
     async def _quarantine_abandoned_frames(self) -> None:
         """Drain stale frames and restore unambiguous response ownership."""
@@ -185,10 +198,40 @@ class Connection(ABC):
         """Read framed responses until one matches ``packet``."""
         while True:
             frame = await self._read_frame()
+            if self._is_unaddressed_no_information(packet, frame):
+                if time.monotonic() >= self._ambiguous_response_until:
+                    raise EleroResponseTimeoutError(
+                        f"Elero receiver returned no information for packet {packet}"
+                    )
+                _LOGGER.debug(
+                    "Ignoring ambiguous channel-less Elero response: %s",
+                    frame.hex(),
+                )
+                continue
+
             response = self._analyze_frame(packet, frame)
             if response is not None:
                 return response
             _LOGGER.debug("Ignoring unrelated Elero frame: %s", frame.hex())
+
+    @staticmethod
+    def _is_unaddressed_no_information(packet: CommandPacket, frame: bytes) -> bool:
+        """Identify a terminal negative ACK for a singleton INFO request."""
+        if (
+            not packet.is_easy_info()
+            or len(frame) != 7
+            or frame[2] != ResponseStatus.EASY_ACK.value
+            or frame[3] != 0
+            or frame[4] != 0
+            or frame[5] != ResponseStatus.NO_INFORMATION.value
+        ):
+            return False
+
+        packet_bytes = packet.get_bytes()
+        requested_channels = ResponseUtil.get_channel_ids(
+            packet_bytes[3], packet_bytes[4]
+        )
+        return len(requested_channels) == 1
 
     async def _read_frame(self) -> bytes:
         """Read one checksum-valid frame while recovering from stream noise."""

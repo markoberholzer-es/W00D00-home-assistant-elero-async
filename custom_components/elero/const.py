@@ -15,7 +15,7 @@ PARITY: Final = "N"
 STOP_BITS: Final = 1.0
 COMMAND_TIMEOUT: Final = 5.0
 
-REGULAR_INTERVAL: Final = timedelta(seconds=30)
+REGULAR_INTERVAL: Final = timedelta(seconds=60)
 FAST_INTERVAL: Final = timedelta(seconds=2)
 
 ATTR_ELERO_STATUS: Final = "elero_status"

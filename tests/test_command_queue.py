@@ -125,7 +125,7 @@ async def test_closed_queue_rejects_new_commands_and_restart() -> None:
         queue.start(lambda _: asyncio.sleep(0))
 
 
-async def test_movement_preempts_active_info_response_wait() -> None:
+async def test_movement_preempts_active_info_for_another_channel() -> None:
     queue = CommandQueue()
     info_started = asyncio.Event()
     processed: list[CommandType] = []
@@ -137,7 +137,7 @@ async def test_movement_preempts_active_info_response_wait() -> None:
             await asyncio.Event().wait()
         return command.get_command_type().name
 
-    info = Command(CommandType.INFO, 6, priority=Command.INFO_PRIORITY)
+    info = Command(CommandType.INFO, 10, priority=Command.INFO_PRIORITY)
     movement = Command(CommandType.UP, 6, priority=Command.COMMAND_PRIORITY)
     queue.add_command(info)
     queue.start(process)

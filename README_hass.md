@@ -8,7 +8,7 @@ sharing: true
 footer: true
 logo: elero.png
 ha_category: Cover
-ha_release: "1.1.6"
+ha_release: "1.1.7"
 ---
 
 The Elero integration connects Home Assistant to an Elero Transmitter Stick and creates one cover entity for every learned channel.
