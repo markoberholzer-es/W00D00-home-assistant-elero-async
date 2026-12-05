@@ -70,6 +70,7 @@ class CommandQueue:
         return (
             command.get_priority() >= Command.COMMAND_PRIORITY
             and active.get_command_type() == CommandType.INFO
+            and set(command.get_channel_ids()).isdisjoint(active.get_channel_ids())
         )
 
     def _supersede_pending_movements(self, stop: Command) -> None:

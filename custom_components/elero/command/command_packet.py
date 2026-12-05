@@ -58,6 +58,10 @@ class CommandPacket:
         """
         return len(self._data) > 2 and self._data[2] == self.EASY_CHECK
 
+    def is_easy_info(self) -> bool:
+        """Return whether this is an EASY_INFO status request."""
+        return len(self._data) > 2 and self._data[2] == self.EASY_INFO
+
     def is_easy_send(self) -> bool:
         """Return whether this is an EASY_SEND movement command."""
         return len(self._data) > 5 and self._data[2] == self.EASY_SEND
