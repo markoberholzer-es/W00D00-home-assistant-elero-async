@@ -28,6 +28,7 @@ from .const import (
 from .coordinator import EleroDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+_ENDPOINT_POSITIONS = {"top": 100, "bottom": 0}
 
 
 async def async_setup_entry(
@@ -110,6 +111,7 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
         self._attr_is_closed: bool | None = None
         self._attr_is_opening = False
         self._attr_is_closing = False
+        self._attr_current_cover_position: int | None = None
 
     @property
     def available(self) -> bool:
@@ -163,11 +165,17 @@ class EleroCover(CoordinatorEntity[EleroDataUpdateCoordinator], CoverEntity):
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        """Update entity attributes while preserving unknown positions."""
+        """Update entity attributes and trust only definitive endpoints."""
         cover_data = self._get_cover_data()
         if cover_data is not None:
             self._attr_is_closed = cover_data.closed
             self._attr_is_opening = cover_data.is_opening
             self._attr_is_closing = cover_data.is_closing
+            self._attr_current_cover_position = _ENDPOINT_POSITIONS.get(
+                cover_data.elero_status
+            )
+            self._attr_assumed_state = (
+                cover_data.elero_status not in _ENDPOINT_POSITIONS
+            )
 
         super()._handle_coordinator_update()

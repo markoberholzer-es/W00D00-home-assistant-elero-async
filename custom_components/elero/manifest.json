@@ -1,7 +1,7 @@
 {
   "domain": "elero",
   "name": "Elero",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "codeowners": ["@W00D00", "@markoberholzer-es"],
   "config_flow": true,
   "documentation": "https://github.com/markoberholzer-es/W00D00-home-assistant-elero-async",
