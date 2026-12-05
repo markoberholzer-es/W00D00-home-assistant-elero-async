@@ -193,9 +193,9 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
             return await operation(self._require_transmitter())
 
     async def async_send_command(self, channel: int, command_type: CommandType) -> None:
-        """Send an entity command through the current transmitter."""
+        """Send a user command and publish its acknowledged state immediately."""
         try:
-            await self._run_with_reconnect(
+            result = await self._run_with_reconnect(
                 lambda transmitter: transmitter.async_change_request_command(
                     channel, command_type
                 )
@@ -204,6 +204,21 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
             return
         except TransmitterResponseTimeoutError as err:
             self._mark_channel_unavailable(channel, err)
+            self.async_set_updated_data(dict(self._data_cache))
+            return
+
+        self._mark_channel_available(channel)
+        if command_type == CommandType.STOP:
+            self.unregister_fast_channel(channel)
+        else:
+            self.register_fast_channel(channel)
+
+        status = result.get(channel)
+        if status is not None:
+            self._data_cache[f"{self.unique_id}_{channel}"] = CoverStateData.get_for(
+                status
+            )
+        self.async_set_updated_data(dict(self._data_cache))
 
     async def _async_update_data(self) -> dict[str, CoverStateData]:
         """Fetch current channel data, reconnecting once on transport failure."""
@@ -242,8 +257,6 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         if not channels:
             raise TransmitterConnectionError("No learned Elero channels available")
 
-        updates: dict[str, CoverStateData] = {}
-        statuses: dict[int, ResponseStatus] = {}
         for channel in channels:
             try:
                 result = await transmitter.async_info(channel)
@@ -261,17 +274,14 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
                 continue
 
             self._mark_channel_available(channel)
-            statuses[channel] = status
-            updates[f"{serial_number}_{channel}"] = CoverStateData.get_for(status)
+            self._data_cache[f"{serial_number}_{channel}"] = CoverStateData.get_for(
+                status
+            )
+            if status in _MOVING_STATUSES:
+                self._fast_channels.add(channel)
+            else:
+                self._fast_channels.discard(channel)
 
-        self._data_cache.update(updates)
-        moving_channels = {
-            channel
-            for channel, status in statuses.items()
-            if status in _MOVING_STATUSES
-        }
-        self._fast_channels.update(moving_channels)
-        self._fast_channels.difference_update(set(channels) - moving_channels)
         self._update_interval_for_fast_channels()
 
         if fetch_all:

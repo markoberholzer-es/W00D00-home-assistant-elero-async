@@ -24,7 +24,7 @@ async def test_processes_commands_by_priority() -> None:
         return command.get_command_type().name
 
     info = Command(CommandType.INFO, 1, priority=Command.INFO_PRIORITY)
-    movement = Command(CommandType.UP, 1, priority=Command.COMMAND_PRIORITY)
+    movement = Command(CommandType.UP, 2, priority=Command.COMMAND_PRIORITY)
     stop = Command(CommandType.STOP, 1, priority=Command.COMMAND_STOP_PRIORITY)
     for command in (info, movement, stop):
         queue.add_command(command)
@@ -125,17 +125,16 @@ async def test_closed_queue_rejects_new_commands_and_restart() -> None:
         queue.start(lambda _: asyncio.sleep(0))
 
 
-async def test_non_stop_priority_does_not_preempt_active_response_wait() -> None:
+async def test_movement_preempts_active_info_response_wait() -> None:
     queue = CommandQueue()
     info_started = asyncio.Event()
-    release_info = asyncio.Event()
     processed: list[CommandType] = []
 
     async def process(command: Command) -> str:
         processed.append(command.get_command_type())
         if command.get_command_type() == CommandType.INFO:
             info_started.set()
-            await release_info.wait()
+            await asyncio.Event().wait()
         return command.get_command_type().name
 
     info = Command(CommandType.INFO, 6, priority=Command.INFO_PRIORITY)
@@ -145,12 +144,8 @@ async def test_non_stop_priority_does_not_preempt_active_response_wait() -> None
     await info_started.wait()
 
     queue.add_command(movement)
-    await asyncio.sleep(0)
-    assert not info.get_future().done()
-    assert not movement.get_future().done()
-
-    release_info.set()
-    assert await info.get_future() == "INFO"
+    with pytest.raises(CommandPreemptedError, match="UP command"):
+        await info.get_future()
     assert await movement.get_future() == "UP"
     assert processed == [CommandType.INFO, CommandType.UP]
     await queue.close()

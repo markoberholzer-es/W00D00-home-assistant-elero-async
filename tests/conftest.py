@@ -103,6 +103,10 @@ class DataUpdateCoordinator:
         self.config_entry = config_entry
         self.data = None
 
+    def async_set_updated_data(self, data) -> None:
+        """Store externally supplied coordinator data."""
+        self.data = data
+
 
 config_entries.ConfigEntry = ConfigEntry
 core.HomeAssistant = HomeAssistant
