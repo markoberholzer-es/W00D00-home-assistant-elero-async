@@ -7,7 +7,11 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-import voluptuous as vol
+try:
+    import probatio as vol
+except ImportError:  # Home Assistant versions before the Probatio migration.
+    import voluptuous as vol
+
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
@@ -40,7 +44,6 @@ from .const import (
 from .transmitter.transmitter import EleroTransmitter, TransmitterConnectionError
 
 _LOGGER = logging.getLogger(__name__)
-_ADDRESS_VALIDATOR = vol.All(str, str.strip, vol.Length(min=1))
 _BYTE_SIZE_OPTIONS = ["5", "6", "7", "8"]
 _PARITY_OPTIONS = ["N", "E", "O", "M", "S"]
 _STOP_BITS_OPTIONS = ["1", "1.5", "2"]
@@ -81,19 +84,17 @@ def build_data_schema(addresses: list[str], default_address: str) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_NAME, default="Elero Transmitter"): str,
-            vol.Required(CONF_ADDRESS, default=default_address): vol.All(
-                selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=[
-                            {"label": address, "value": address}
-                            for address in addresses
-                        ],
-                        custom_value=True,
-                        sort=True,
-                        mode=SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                _ADDRESS_VALIDATOR,
+            vol.Required(
+                CONF_ADDRESS, default=default_address
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        {"label": address, "value": address} for address in addresses
+                    ],
+                    custom_value=True,
+                    sort=True,
+                    mode=SelectSelectorMode.DROPDOWN,
+                )
             ),
             vol.Required(CONF_TIMEOUT, default=COMMAND_TIMEOUT): _number_selector(
                 0.1, 60.0, 0.1
