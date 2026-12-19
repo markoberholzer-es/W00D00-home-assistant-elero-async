@@ -45,8 +45,10 @@ class FakeTransmitter:
         timeout_commands: set[int] | None = None,
         preempt_channels: set[int] | None = None,
         preempt_commands: set[int] | None = None,
+        timeout_once_channels: set[int] | None = None,
     ) -> None:
         self.statuses = statuses
+        self.timeout_once_channels = timeout_once_channels or set()
         self.fail_info = fail_info
         self.timeout_channels = timeout_channels or set()
         self.timeout_commands = timeout_commands or set()
@@ -81,6 +83,9 @@ class FakeTransmitter:
             raise TransmitterCommandPreemptedError(f"channel {channel} preempted")
         if channel in self.timeout_channels:
             raise TransmitterResponseTimeoutError(f"channel {channel} timed out")
+        if channel in self.timeout_once_channels:
+            self.timeout_once_channels.discard(channel)
+            raise TransmitterResponseTimeoutError(f"channel {channel} missed once")
         return dict(self.statuses)
 
     async def async_change_request_command(
@@ -201,15 +206,67 @@ async def test_channel_timeout_does_not_reconnect_or_block_other_channels() -> N
 
     data = await coordinator._async_update_data()
 
-    assert transmitter.info_calls == [1, 6, 7]
+    # Channel 6 is retried once within the poll, then the poll continues.
+    assert transmitter.info_calls == [1, 6, 6, 7]
     assert coordinator.transmitter is transmitter
     assert not transmitter.closed
     assert "SERIAL_1" in data
     assert "SERIAL_6" not in data
     assert "SERIAL_7" in data
     assert coordinator.is_channel_available(1)
-    assert not coordinator.is_channel_available(6)
+    # A single missed poll keeps the channel available.
+    assert coordinator.is_channel_available(6)
     assert coordinator.is_channel_available(7)
+
+
+async def test_missed_poll_is_retried_within_the_same_poll() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.BOTTOM},
+        timeout_once_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    data = await coordinator._async_update_data()
+
+    assert transmitter.info_calls == [6, 6]
+    assert data["SERIAL_6"].closed is True
+    assert coordinator.is_channel_available(6)
+
+
+async def test_channel_becomes_unavailable_after_repeated_missed_polls() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.BOTTOM},
+        timeout_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator._async_update_data()
+    await coordinator._async_update_data()
+    assert coordinator.is_channel_available(6)
+
+    await coordinator._async_update_data()
+    assert not coordinator.is_channel_available(6)
+
+
+async def test_successful_poll_resets_missed_poll_count() -> None:
+    coordinator = _coordinator()
+    transmitter = FakeTransmitter(
+        {6: ResponseStatus.BOTTOM},
+        timeout_channels={6},
+    )
+    coordinator.transmitter = transmitter
+
+    await coordinator._async_update_data()
+    await coordinator._async_update_data()
+    transmitter.timeout_channels.clear()
+    await coordinator._async_update_data()
+    transmitter.timeout_channels.add(6)
+    await coordinator._async_update_data()
+    await coordinator._async_update_data()
+
+    assert coordinator.is_channel_available(6)
 
 
 async def test_timed_out_channel_recovers_on_later_response() -> None:
@@ -220,7 +277,8 @@ async def test_timed_out_channel_recovers_on_later_response() -> None:
     )
     coordinator.transmitter = transmitter
 
-    await coordinator._async_update_data()
+    for _ in range(3):
+        await coordinator._async_update_data()
     assert not coordinator.is_channel_available(6)
 
     transmitter.timeout_channels.clear()
