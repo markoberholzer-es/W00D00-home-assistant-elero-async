@@ -46,6 +46,10 @@ _MOVING_STATUSES = {
     ResponseStatus.MOVING_UP,
     ResponseStatus.MOVING_DOWN,
 }
+# Radio status queries occasionally miss; retry once within the same poll.
+_INFO_ATTEMPTS = 2
+# Only report a channel unavailable after this many missed polls in a row.
+_MISSED_POLLS_BEFORE_UNAVAILABLE = 3
 
 
 class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]]):
@@ -58,6 +62,7 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         self._lifecycle_lock = asyncio.Lock()
         self._fast_channels: set[int] = set()
         self._unavailable_channels: set[int] = set()
+        self._missed_polls: dict[int, int] = {}
         self._data_cache: dict[str, CoverStateData] = {}
         self._last_full_update: float | None = None
 
@@ -170,8 +175,24 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         self._unavailable_channels.add(channel)
         self._fast_channels.discard(channel)
 
+    def _record_missed_poll(self, channel: int, reason: object) -> None:
+        """Count a missed status poll; mark unavailable only when misses repeat."""
+        missed = self._missed_polls.get(channel, 0) + 1
+        self._missed_polls[channel] = missed
+        if missed >= _MISSED_POLLS_BEFORE_UNAVAILABLE:
+            self._mark_channel_unavailable(channel, reason)
+            return
+        _LOGGER.debug(
+            "Elero channel %s missed status poll %s of %s; keeping last state: %s",
+            channel,
+            missed,
+            _MISSED_POLLS_BEFORE_UNAVAILABLE,
+            reason,
+        )
+
     def _mark_channel_available(self, channel: int) -> None:
         """Mark a previously unavailable channel as recovered."""
+        self._missed_polls.pop(channel, None)
         if channel in self._unavailable_channels:
             _LOGGER.info("Elero channel %s communication recovered", channel)
             self._unavailable_channels.discard(channel)
@@ -239,6 +260,8 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         serial_number = transmitter.get_serial_number()
         learned_channels = transmitter.get_learned_channels()
         self._unavailable_channels.intersection_update(learned_channels)
+        for stale in set(self._missed_polls) - set(learned_channels):
+            del self._missed_polls[stale]
         now = time.monotonic()
         fetch_all = (
             self._last_full_update is None
@@ -259,16 +282,16 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
 
         for channel in channels:
             try:
-                result = await transmitter.async_info(channel)
+                result = await self._async_info_with_retry(transmitter, channel)
             except TransmitterCommandPreemptedError:
                 continue
             except TransmitterResponseTimeoutError as err:
-                self._mark_channel_unavailable(channel, err)
+                self._record_missed_poll(channel, err)
                 continue
 
             status = result.get(channel)
             if status is None:
-                self._mark_channel_unavailable(
+                self._record_missed_poll(
                     channel, f"no valid status returned for channel {channel}"
                 )
                 continue
@@ -287,6 +310,21 @@ class EleroDataUpdateCoordinator(DataUpdateCoordinator[dict[str, CoverStateData]
         if fetch_all:
             self._last_full_update = now
         return dict(self._data_cache)
+
+    @staticmethod
+    async def _async_info_with_retry(transmitter: EleroTransmitter, channel: int):
+        """Query one channel, retrying a missed radio response."""
+        for attempt in range(1, _INFO_ATTEMPTS):
+            try:
+                return await transmitter.async_info(channel)
+            except TransmitterResponseTimeoutError as err:
+                _LOGGER.debug(
+                    "Elero channel %s missed status attempt %s; retrying: %s",
+                    channel,
+                    attempt,
+                    err,
+                )
+        return await transmitter.async_info(channel)
 
     def register_fast_channel(self, channel: int) -> None:
         """Poll a channel rapidly while it is expected to move."""
